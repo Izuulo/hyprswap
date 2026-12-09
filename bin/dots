@@ -214,6 +214,9 @@ secrets_owner() {  # prints the owner's process name, or nothing when nobody ans
 }
 secrets_problem() {  # prints what is wrong, nothing when all is well
   local o; o=$(secrets_owner)
+  # Between two Hyprland runs (apply-pending) ksecretd has just exited with the compositor ("The Wayland connection
+  # broke"), so nobody answering is expected there; another owner (gnome-keyring) is still refused.
+  [ -z "$o" ] && [ -n "${BETWEEN_RUNS:-}" ] && return 0
   [ "$o" = ksecretd ] || { echo "saved logins are served by '${o:-nobody (not answering)}', not KWallet (fix: dots secrets --fix)"; return; }
   [ -z "${DOTS_SECRETS_OWNER+x}" ] && pgrep -u "$(id -u)" -x gnome-keyring-d >/dev/null \
     && echo "gnome-keyring is running next to KWallet (fix: dots secrets --fix)"
@@ -997,6 +1000,7 @@ case $cmd in
     if [ "${1:-}" = --fix ]; then secrets_fix; exit; fi
     p=$(secrets_problem); [ -z "$p" ] && echo "saved logins: KWallet (ksecretd)" || { echo "dots: $p" >&2; exit 1; } ;;
   apply-pending)
+    BETWEEN_RUNS=1
     lock
     if ! recover; then rm -f "$S/pending"; die "an unfinished switch couldn't be undone; not applying a new one (dots repair)"; fi
     [ -f "$S/pending" ] || exit 0
