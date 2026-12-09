@@ -28,6 +28,8 @@ stop=polkit-gnome-authentication-agent-1
 .config/caelestia/kitty.conf   $YOMICHI/external/caelestia/kitty/caelestia.conf
 .config/caelestia/user-config.fish $YOMICHI/external/caelestia/fish/user-config.fish
 .config/caelestia/shell.json   $YOMICHI/external/caelestia/config/shell.json
+# caelestia CLI settings: icon theme WhiteSur-dark (macOS folders, like yomichi) instead of the Papirus it sets on every scheme change
+.config/caelestia/cli.json     $YOMICHI/external/caelestia/config/cli.json
 # Caelestia's shell from our repo (qs finds ~/.config/quickshell/caelestia before /etc/xdg/quickshell/caelestia)
 .config/quickshell/caelestia   $YOMICHI/external/caelestia/shell
 # yomichi's hypr folder, for the shared keybinds (binds-shared.lua) and the scripts they run
