@@ -63,7 +63,7 @@ How it works:
 - Saved logins (`org.freedesktop.secrets`) must stay with KWallet's ksecretd in every profile. A switch is refused
   while anything else (or nothing) answers for them, `dots confirm` warns after a switch, and
   `dots secrets --fix` hands the name back (it stops the other owner and starts ksecretd directly; the wallet is
-  then locked until the next app asks for your password). `config/dots/caelestia/check-execs.sh` loads Caelestia's
+  then locked until the next app asks for your password). `external/caelestia/checks/check-execs.sh` loads Caelestia's
   Hyprland config with a fake `hl` and refuses if it would start gnome-keyring or polkit-gnome.
 - Caelestia's shell needs upstream Quickshell, which the system `qs` (`noctalia-qs`, needed by skwd-wall and every
   yomichi shell) is not. `dots install caelestia` builds upstream at a pinned revision into
