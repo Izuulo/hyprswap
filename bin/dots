@@ -10,7 +10,8 @@
 #   dots check <profile>              run the checks a switch runs first, change nothing
 #   dots confirm                      the new profile came up: stop treating the switch as tentative
 #   dots secrets [--fix]              who serves saved logins (must be KWallet's ksecretd); --fix hands it back
-#   dots install <profile>            fetch what a profile needs (runs profiles/<name>.install)
+#   dots install <profile> [args]     fetch what a profile needs (runs profiles/<name>.install [args];
+#                                     caelestia: --rebuild-qs rebuilds its private Quickshell)
 #   dots splash in|out [<profile>]    the overlay ("in" shows only right after a switch)
 #   dots apply-pending                used by yomichi-session between two Hyprland runs
 #
@@ -42,6 +43,11 @@ entries() {  # entries <file>: "<dest>\t<source>" with $HOME/$DOTS_HOME/$YOMICHI
   done < "$f"
 }
 
+sandbox() {  # sandbox <profile> <dir>: a throwaway $HOME holding the profile's links (preflight, tests/dots-nested.sh)
+  local dest src
+  while IFS=$'\t' read -r dest src; do mkdir -p "$(dirname "$2/$dest")"; ln -s "$src" "$2/$dest"; done < <(entries "$(pfile "$1")")
+}
+
 preflight() {  # preflight <profile>: refuse before touching anything
   local f dest src c missing="" sb out
   f=$(pfile "$1")
@@ -54,7 +60,7 @@ preflight() {  # preflight <profile>: refuse before touching anything
   out=$(secrets_problem); [ -z "$out" ] || die "not switching while $out"
   # The profile's Hyprland config must parse, read through its links in a throwaway $HOME.
   sb=$(mktemp -d)
-  while IFS=$'\t' read -r dest src; do mkdir -p "$(dirname "$sb/$dest")"; ln -s "$src" "$sb/$dest"; done < <(entries "$f")
+  sandbox "$1" "$sb"
   if [ -f "$sb/.config/hypr/hyprland.lua" ] && command -v Hyprland >/dev/null; then
     out=$(cd "$sb" && HOME=$sb timeout 20 Hyprland --verify-config -c "$sb/.config/hypr/hyprland.lua" 2>&1) || true
     rm -rf "$sb"
@@ -255,11 +261,14 @@ case $cmd in
     echo "dots: $p failed right after the switch; back on $BASE" >&2
     [ -z "$DRIFT" ] || exit 3 ;;
   splash) splash "${1:-in}" "${2:-}" ;;
+  sandbox)  # sandbox <profile> <empty dir>: fill <dir> with the profile's links, as preflight and tests do
+    [ $# -ge 2 ] && [ -d "$2" ] || die "usage: dots sandbox <profile> <existing dir>"
+    sandbox "$1" "$2" ;;
   install)
     [ $# -ge 1 ] || die "usage: dots install <profile>"
     pfile "$1" >/dev/null
     [ -x "$PROFILES/$1.install" ] || die "$1 has nothing to install"
-    "$PROFILES/$1.install" ;;
-  -h|--help|help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' ;;
+    "$PROFILES/$1.install" "${@:2}" ;;
+  -h|--help|help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command $cmd (dots help)" ;;
 esac

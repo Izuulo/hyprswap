@@ -3,6 +3,12 @@
 local home = os.getenv("HOME")
 local dots = home .. "/.local/bin/dots"
 
+-- Caelestia's shell needs upstream Quickshell; bin/qs sends `qs -c caelestia` there and everything else to the
+-- system qs (noctalia-qs). First on PATH for everything this Hyprland starts. Guarded: reloads re-run this file.
+local qsbin = home .. "/.config/caelestia/bin"
+local path = os.getenv("PATH") or "/usr/local/bin:/usr/bin"
+if not (":" .. path .. ":"):find(":" .. qsbin .. ":", 1, true) then hl.env("PATH", qsbin .. ":" .. path) end
+
 -- Same monitors as yomichi (config/hypr/hyprland.lua)
 hl.monitor({ output = "DP-3", mode = "2560x1440@359.98", position = "0x984", scale = 1 })
 hl.monitor({ output = "DP-1", mode = "2560x1440@240.08", position = "2560x0", scale = 1, transform = 3 })
