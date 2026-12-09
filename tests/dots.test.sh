@@ -13,7 +13,7 @@ setup() {
   rm -rf "$T/home" "$T/src" "$T/profiles" "$T/runs" "$T/hypr-seen"
   mkdir -p "$T/home/.config/real-fish" "$T/src/hypr" "$T/src/fish" "$T/src/foot" "$T/profiles" "$T/repo/hypr"
   export HOME=$T/home XDG_STATE_HOME=$T/home/.local/state DOTS_PROFILES=$T/profiles DOTS_HOME=$T/src
-  export DOTS_NO_SPLASH=1 DOTS_NO_EXIT=1
+  export DOTS_NO_SPLASH=1 DOTS_NO_EXIT=1 DOTS_NO_NOTIFY=1
   ln -s "$T/repo/hypr" "$HOME/.config/hypr"              # like install.sh: a link into the repo
   mv "$HOME/.config/real-fish" "$HOME/.config/fish"      # a real directory
   echo mine > "$HOME/.config/fish/config.fish"
@@ -38,6 +38,12 @@ EOF
 .config/hypr   $DOTS_HOME/hypr
 .config/nope   $DOTS_HOME/does-not-exist
 EOF
+  cat > "$T/profiles/failcheck" <<'EOF'
+check=true
+check=echo "shell won't load"; exit 1
+.config/hypr   $DOTS_HOME/hypr
+EOF
+  printf '%s\n' "stop=dots-test-app-$$" '.config/foot   $DOTS_HOME/foot' > "$T/profiles/apps"
 }
 dots() { "$Y/bin/dots" "$@"; }
 S() { echo "$XDG_STATE_HOME/yomichi/dots"; }
@@ -51,6 +57,8 @@ check '[ "$(readlink "$HOME/.config/fish")" = "$T/src/fish" ]' "fish linked to p
 check '[ "$(readlink "$HOME/.config/foot")" = "$T/src/foot" ]' "absent path linked"
 check '[ "$(dots status --name)" = other ]' "current is other"
 check '[ -e "$(S)/just-switched" ]' "just-switched marker written"
+check '[ "$(tail -1 "$(S)/applied-other.tsv" | cut -f1)" = .config/hypr ]' "hypr is linked last"
+check '[ -z "$(find "$HOME/.config" -maxdepth 1 -name "*.dots-new")" ]' "no temporary links left"
 dots switch yomichi --now >/dev/null 2>&1
 check '[ "$(readlink "$HOME/.config/hypr")" = "$T/repo/hypr" ]' "hypr link restored"
 check '[ -d "$HOME/.config/fish" ] && [ ! -L "$HOME/.config/fish" ]' "real fish dir moved back"
@@ -65,6 +73,29 @@ rm "$HOME/.config/foot"; mkdir "$HOME/.config/foot"; echo user > "$HOME/.config/
 dots switch yomichi --now >/dev/null 2>&1
 check '[ "$(cat "$HOME/.config/foot/foot.ini" 2>/dev/null)" = user ]' "user-changed path kept"
 check '[ "$(readlink "$HOME/.config/hypr")" = "$T/repo/hypr" ]' "others still restored"
+setup
+dots switch other --now >/dev/null 2>&1
+rm "$HOME/.config/foot"; mkdir "$HOME/.config/foot"
+dots switch yomichi --now >/dev/null 2>&1; rc=$?
+check '[ $rc -eq 3 ]' "a changed path makes the switch exit 3"
+
+# --- check= lines gate the switch; stop= lines end the profile's apps; confirm clears the markers ---
+setup
+dots switch failcheck --now >/dev/null 2>&1; rc=$?
+check '[ $rc -ne 0 ] && [ "$(readlink "$HOME/.config/hypr")" = "$T/repo/hypr" ]' "failing check= refuses the switch"
+dots check failcheck >/dev/null 2>&1; rc=$?
+check '[ $rc -ne 0 ]' "dots check reports the failing check"
+check 'dots check other >/dev/null 2>&1' "dots check passes a good profile"
+dots switch apps --now >/dev/null 2>&1
+bash -c "exec -a dots-test-app-$$ sleep 300" & app=$!
+sleep 0.2
+dots switch yomichi --now >/dev/null 2>&1
+sleep 0.2
+check '! kill -0 $app 2>/dev/null' "leaving a profile stops its stop= apps"
+kill $app 2>/dev/null
+dots switch other --now >/dev/null 2>&1
+dots confirm
+check '[ ! -e "$(S)/just-switched" ] && [ ! -e "$(S)/switched-at" ]' "confirm clears the switch markers"
 
 # --- refusals change nothing ---
 setup
@@ -78,7 +109,8 @@ dots switch nosuch --now >/dev/null 2>&1; rc=$?
 check '[ $rc -ne 0 ]' "unknown profile refused"
 unset YOMICHI_SESSION
 dots switch other >/dev/null 2>&1; rc=$?
-check '[ $rc -eq 0 ] && [ ! -e "$(S)/pending" ] && [ "$(dots status --name)" = other ]' "switch outside the loop applies now (relogin)"
+check '[ $rc -ne 0 ] && [ ! -e "$(S)/pending" ] && [ "$(dots status --name)" = yomichi ]' "switch outside the loop is refused, never a silent logout"
+check '[ "$(readlink "$HOME/.config/hypr")" = "$T/repo/hypr" ]' "refused loop switch left hypr"
 
 # --- session loop: switch request, normal logout, crash fallback ---
 setup
@@ -93,11 +125,12 @@ case $(sed -n "${n}p" "$T/script") in
   switch-yomichi) "$Y/bin/dots" switch yomichi ;;
   crash)          exit 1 ;;
   logout)         exit 0 ;;
+  quit)           exit 0 ;;
 esac
 exit 0
 EOF
 chmod +x "$T/bin/start-hyprland"
-export T Y PATH="$T/bin:$PATH" DOTS_CRASH_WINDOW=30
+export T Y PATH="$T/bin:$PATH" DOTS_CRASH_WINDOW=30 DOTS_QUICK=0   # fake runs take no time; quick-exit tests set it
 printf '%s\n' switch-other switch-yomichi logout > "$T/script"
 "$Y/bin/yomichi-session" >/dev/null 2>&1
 check '[ "$(cat "$T/runs")" = 3 ]' "loop ran Hyprland three times"
@@ -116,6 +149,18 @@ setup
 printf '%s\n' logout > "$T/script"
 "$Y/bin/yomichi-session" >/dev/null 2>&1
 check '[ "$(cat "$T/runs")" = 1 ]' "plain logout ends the loop"
+
+# a clean exit right after a switch (the new profile's Hyprland quit at once) also goes back
+setup
+printf '%s\n' switch-other quit > "$T/script"
+DOTS_QUICK=5 "$Y/bin/yomichi-session" >/dev/null 2>&1
+check '[ "$(sed -n 3p "$T/hypr-seen")" = "$T/repo/hypr" ] && [ "$(dots status --name)" = yomichi ]' "quick clean exit after switch falls back"
+
+# Hyprland dying at once over and over ends the loop instead of spinning
+setup
+printf '%s\n' quit quit quit quit quit > "$T/script"
+DOTS_QUICK=5 "$Y/bin/yomichi-session" >/dev/null 2>&1; rc=$?
+check '[ "$(cat "$T/runs")" = 3 ] && [ $rc -ne 0 ]' "three quick exits give up with an error"
 
 echo "dots: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
