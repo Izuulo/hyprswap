@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# dots install caelestia: clone or update Caelestia's dots and shell next to (never inside) yomichi,
+# then say which packages are still missing. Packages need root, so they are printed, not installed.
+set -euo pipefail
+D=${DOTS_HOME:-$HOME/.local/share/dots}
+mkdir -p "$D"
+fetch() {  # fetch <dir> <url>
+  if [ -d "$D/$1/.git" ]; then git -C "$D/$1" pull -q --ff-only && echo "updated $D/$1"
+  else git clone -q --depth 1 "$2" "$D/$1" && echo "cloned $D/$1"; fi
+}
+fetch caelestia       https://github.com/caelestia-dots/caelestia.git
+fetch caelestia-shell https://github.com/caelestia-dots/shell.git   # source to read; the shell runs from the AUR package
+mkdir -p "$HOME/.config/caelestia"
+missing=()
+for p in caelestia-shell caelestia-cli foot direnv app2unit; do pacman -Q "$p" >/dev/null 2>&1 || missing+=("$p"); done
+if [ ${#missing[@]} -gt 0 ]; then
+  echo "still missing packages, install them with:"
+  echo "  paru -S --needed ${missing[*]}"
+else
+  echo "all packages present: dots switch caelestia"
+fi

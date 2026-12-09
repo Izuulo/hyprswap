@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# dots: switch the whole desktop between profiles (yomichi, caelestia, ...).
+#   dots list                         profiles, * = current
+#   dots status [--name]              current profile and what it has linked
+#   dots switch <profile>             "Switching to ..." overlay, then Hyprland restarts with that profile
+#                                     (needs the yomichi-session loop, which the greeter starts)
+#   dots switch <profile> --relogin   apply now and log out; log back in to land in it
+#                                     (what plain switch does when the loop isn't running)
+#   dots switch <profile> --now       only relink the configs, no overlay, no restart
+#   dots install <profile>            fetch what a profile needs (runs profiles/<name>.install)
+#   dots splash in|out [<profile>]    the overlay ("in" shows only right after a switch)
+#   dots apply-pending                used by yomichi-session between two Hyprland runs
+#
+# A profile is a file in config/dots/profiles/: key=value lines (name, requires, ready) and
+# "<path under $HOME>  <source>" lines. yomichi owns no paths: it is whatever install.sh linked.
+# Switching records each path's original state and puts it back exactly when you leave; nothing is deleted.
+# Spec: docs/specs/2026-12-08-dots-switch-design.md
+set -euo pipefail
+
+Y=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+PROFILES=${DOTS_PROFILES:-$Y/config/dots/profiles}
+export DOTS_HOME=${DOTS_HOME:-$HOME/.local/share/dots} YOMICHI=$Y
+S=${XDG_STATE_HOME:-$HOME/.local/state}/yomichi/dots
+BASE=yomichi
+mkdir -p "$S"
+
+die() { echo "dots: $*" >&2; exit 1; }
+current() { cat "$S/current" 2>/dev/null || echo "$BASE"; }
+pfile() { [ -f "$PROFILES/$1" ] || die "no profile '$1' (dots list)"; echo "$PROFILES/$1"; }
+key() { sed -n "s/^$2=//p" "$1" | tail -1; }                     # key <file> <key>
+title() { local f t; f=$(pfile "$1"); t=$(key "$f" name); echo "${t:-$1}"; }
+
+entries() {  # entries <file>: "<dest>\t<source>" with $HOME/$DOTS_HOME/$YOMICHI expanded
+  local f=$1 dest src
+  while read -r dest src; do
+    case $dest in ''|\#*|*=*) continue ;; esac
+    src=${src//\$DOTS_HOME/$DOTS_HOME}; src=${src//\$YOMICHI/$YOMICHI}; src=${src//\$HOME/$HOME}
+    printf '%s\t%s\n' "$dest" "$src"
+  done < "$f"
+}
+
+preflight() {  # preflight <profile>: refuse before touching anything
+  local f dest src c missing=""
+  f=$(pfile "$1")
+  for c in $(key "$f" requires); do command -v "$c" >/dev/null || missing+=" $c"; done
+  [ -z "$missing" ] || die "$1 needs:$missing (try: dots install $1)"
+  while IFS=$'\t' read -r dest src; do
+    [ -e "$src" ] || die "$1: $src is missing (try: dots install $1)"
+  done < <(entries "$f")
+}
+
+activate() {  # activate <profile>: link its paths, remember what was there
+  local p=$1 f rec dest src abs stash
+  [ "$p" = "$BASE" ] && return 0
+  f=$(pfile "$p"); rec=$S/applied-$p.tsv; stash=$S/stash/$(date +%Y%m%d-%H%M%S)-$p
+  : > "$rec.new"
+  while IFS=$'\t' read -r dest src; do
+    abs=$HOME/$dest
+    if [ -L "$abs" ]; then
+      printf '%s\tlink\t%s\t%s\n' "$dest" "$(readlink "$abs")" "$src" >> "$rec.new"; rm "$abs"
+    elif [ -e "$abs" ]; then
+      mkdir -p "$(dirname "$stash/$dest")"; mv "$abs" "$stash/$dest"
+      printf '%s\tstash\t%s\t%s\n' "$dest" "$stash/$dest" "$src" >> "$rec.new"
+    else
+      printf '%s\tabsent\t-\t%s\n' "$dest" "$src" >> "$rec.new"
+    fi
+    mkdir -p "$(dirname "$abs")"; ln -s "$src" "$abs"
+  done < <(entries "$f")
+  mv "$rec.new" "$rec"
+}
+
+deactivate() {  # deactivate <profile>: put back what activate found
+  local p=$1 rec dest kind orig src abs
+  [ "$p" = "$BASE" ] && return 0
+  rec=$S/applied-$p.tsv
+  [ -f "$rec" ] || return 0
+  while IFS=$'\t' read -r dest kind orig src; do
+    abs=$HOME/$dest
+    if [ -L "$abs" ] && [ "$(readlink "$abs")" = "$src" ]; then
+      rm "$abs"
+    elif [ -e "$abs" ] || [ -L "$abs" ]; then
+      echo "dots: $abs was changed while $p was active; left as it is" >&2
+      [ "$kind" = stash ] && echo "dots:   the original is in $orig" >&2
+      continue
+    fi
+    case $kind in
+      link)  ln -s "$orig" "$abs" ;;
+      stash) mv "$orig" "$abs" ;;
+    esac
+  done < <(tac "$rec")
+  rm "$rec"
+  find "$S/stash" -mindepth 1 -type d -empty -delete 2>/dev/null || true
+}
+
+apply() {  # apply <profile>: from the current profile to <profile>, via the base
+  local to=$1 from
+  from=$(current)
+  [ "$to" = "$from" ] && return 0
+  preflight "$to"
+  deactivate "$from"; echo "$BASE" > "$S/current"
+  activate "$to";     echo "$to" > "$S/current"
+  echo "$to" > "$S/just-switched"
+  date +%s > "$S/switched-at"
+}
+
+splash() {  # splash in|out [profile]
+  local mode=$1 p=${2:-$(current)} f
+  [ -n "${DOTS_NO_SPLASH:-}" ] && return 0
+  if [ "$mode" = in ]; then
+    [ -f "$S/just-switched" ] || return 0
+    p=$(cat "$S/just-switched"); rm -f "$S/just-switched"
+  fi
+  f=$(pfile "$p")
+  command -v qs >/dev/null || return 0
+  DOTS_MODE=$mode DOTS_TITLE=$(title "$p") DOTS_READY=$(key "$f" ready) \
+    setsid -f qs -p "$Y/shell/switcher/shell.qml" >/dev/null 2>&1 &
+}
+
+in_loop() {  # is a yomichi-session loop running for this login?
+  [ -n "${YOMICHI_SESSION:-}" ] && return 0
+  local pid; pid=$(cat "$S/session.pid" 2>/dev/null) || return 1
+  tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q yomichi-session
+}
+
+exit_hyprland() {
+  [ -n "${DOTS_NO_EXIT:-}" ] && return 0
+  hyprctl dispatch 'hl.dsp.exit()' >/dev/null
+}
+
+cmd=${1:-status}; shift || true
+case $cmd in
+  list)
+    for f in "$PROFILES"/*; do
+      case $f in *.install) continue ;; esac
+      p=${f##*/}; [ "$p" = "$(current)" ] && m='*' || m=' '
+      printf '%s %-12s %s\n' "$m" "$p" "$(title "$p")"
+    done ;;
+  status)
+    if [ "${1:-}" = --name ]; then current; exit 0; fi
+    p=$(current); echo "profile: $p ($(title "$p"))"
+    [ -f "$S/applied-$p.tsv" ] && while IFS=$'\t' read -r dest _ _ src; do echo "  ~/$dest -> $src"; done < "$S/applied-$p.tsv"
+    in_loop && echo "session loop: yes" || echo "session loop: no (dots switch needs --relogin)" ;;
+  switch)
+    [ $# -ge 1 ] || die "usage: dots switch <profile> [--now|--relogin]"
+    to=$1; mode=${2:-}
+    pfile "$to" >/dev/null
+    if [ "$to" = "$(current)" ]; then echo "already on $to"; exit 0; fi
+    preflight "$to"
+    case $mode in
+      --now) apply "$to"; echo "linked $to (restart Hyprland to use it)" ;;
+      --relogin)
+        apply "$to"; splash out "$to"; sleep 1; exit_hyprland ;;
+      "")
+        if ! in_loop; then  # no loop (greeter not synced yet): apply now and log out instead
+          echo "dots: no yomichi-session loop; applying $to and logging out (log back in to land in it)" >&2
+          apply "$to"; splash out "$to"; sleep 1; exit_hyprland; exit 0
+        fi
+        echo "$to" > "$S/pending"
+        splash out "$to"; sleep "${DOTS_SPLASH_WAIT:-0.8}"
+        exit_hyprland ;;
+      *) die "unknown option $mode" ;;
+    esac ;;
+  apply-pending)
+    [ -f "$S/pending" ] || exit 0
+    to=$(cat "$S/pending"); rm -f "$S/pending"
+    apply "$to" ;;
+  fallback)  # used by yomichi-session after a crash right after a switch
+    p=$(current); [ "$p" = "$BASE" ] && exit 0
+    deactivate "$p"; echo "$BASE" > "$S/current"; rm -f "$S/just-switched" "$S/switched-at"
+    echo "dots: $p crashed right after the switch; back on $BASE" >&2 ;;
+  splash) splash "${1:-in}" "${2:-}" ;;
+  install)
+    [ $# -ge 1 ] || die "usage: dots install <profile>"
+    pfile "$1" >/dev/null
+    [ -x "$PROFILES/$1.install" ] || die "$1 has nothing to install"
+    "$PROFILES/$1.install" ;;
+  -h|--help|help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) die "unknown command $cmd (dots help)" ;;
+esac

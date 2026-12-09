@@ -1,0 +1,14 @@
+# Caelestia (github.com/caelestia-dots): its Hyprland config, fish, foot, btop, fastfetch and starship,
+# from the clones in ~/.local/share/dots (dots install caelestia). Our own tweaks (monitors, apps, the way
+# back) are in config/dots/caelestia/ and load through Caelestia's hypr-user.lua / hypr-vars.lua hooks.
+name=Caelestia
+requires=caelestia qs foot
+ready=^caelestia-
+.config/hypr                   $DOTS_HOME/caelestia/hypr
+.config/fish                   $DOTS_HOME/caelestia/fish
+.config/foot                   $DOTS_HOME/caelestia/foot
+.config/btop                   $DOTS_HOME/caelestia/btop
+.config/fastfetch              $DOTS_HOME/caelestia/fastfetch
+.config/starship.toml          $DOTS_HOME/caelestia/starship.toml
+.config/caelestia/hypr-user.lua $YOMICHI/config/dots/caelestia/hypr-user.lua
+.config/caelestia/hypr-vars.lua $YOMICHI/config/dots/caelestia/hypr-vars.lua

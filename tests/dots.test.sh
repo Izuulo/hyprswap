@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Tests for bin/dots and bin/yomichi-session against a throwaway $HOME. Run: tests/dots.test.sh
+set -uo pipefail
+Y=$(cd "$(dirname "$0")/.." && pwd)
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+PASS=0 FAIL=0
+ok()   { PASS=$((PASS + 1)); }
+bad()  { FAIL=$((FAIL + 1)); echo "FAIL: $*"; }
+check() { if eval "$1"; then ok; else bad "$2"; fi; }
+
+setup() {
+  rm -rf "$T/home" "$T/src" "$T/profiles" "$T/runs" "$T/hypr-seen"
+  mkdir -p "$T/home/.config/real-fish" "$T/src/hypr" "$T/src/fish" "$T/src/foot" "$T/profiles" "$T/repo/hypr"
+  export HOME=$T/home XDG_STATE_HOME=$T/home/.local/state DOTS_PROFILES=$T/profiles DOTS_HOME=$T/src
+  export DOTS_NO_SPLASH=1 DOTS_NO_EXIT=1
+  ln -s "$T/repo/hypr" "$HOME/.config/hypr"              # like install.sh: a link into the repo
+  mv "$HOME/.config/real-fish" "$HOME/.config/fish"      # a real directory
+  echo mine > "$HOME/.config/fish/config.fish"
+  cat > "$T/profiles/yomichi" <<'EOF'
+name=yomichi
+ready=^menubar$
+EOF
+  cat > "$T/profiles/other" <<'EOF'
+# a test profile
+name=Other Shell
+requires=sh
+ready=^other
+.config/hypr   $DOTS_HOME/hypr
+.config/fish   $DOTS_HOME/fish
+.config/foot   $DOTS_HOME/foot
+EOF
+  cat > "$T/profiles/broken" <<'EOF'
+requires=definitely-not-a-command-xyz
+.config/hypr   $DOTS_HOME/hypr
+EOF
+  cat > "$T/profiles/missing" <<'EOF'
+.config/hypr   $DOTS_HOME/hypr
+.config/nope   $DOTS_HOME/does-not-exist
+EOF
+}
+dots() { "$Y/bin/dots" "$@"; }
+S() { echo "$XDG_STATE_HOME/yomichi/dots"; }
+
+# --- apply and restore ---
+setup
+check '[ "$(dots status --name)" = yomichi ]' "fresh state is yomichi"
+dots switch other --now >/dev/null 2>&1
+check '[ "$(readlink "$HOME/.config/hypr")" = "$T/src/hypr" ]' "hypr linked to profile"
+check '[ "$(readlink "$HOME/.config/fish")" = "$T/src/fish" ]' "fish linked to profile"
+check '[ "$(readlink "$HOME/.config/foot")" = "$T/src/foot" ]' "absent path linked"
+check '[ "$(dots status --name)" = other ]' "current is other"
+check '[ -e "$(S)/just-switched" ]' "just-switched marker written"
+dots switch yomichi --now >/dev/null 2>&1
+check '[ "$(readlink "$HOME/.config/hypr")" = "$T/repo/hypr" ]' "hypr link restored"
+check '[ -d "$HOME/.config/fish" ] && [ ! -L "$HOME/.config/fish" ]' "real fish dir moved back"
+check '[ "$(cat "$HOME/.config/fish/config.fish")" = mine ]' "fish contents intact"
+check '[ ! -e "$HOME/.config/foot" ] && [ ! -L "$HOME/.config/foot" ]' "absent path removed again"
+check '[ "$(dots status --name)" = yomichi ]' "back on yomichi"
+
+# --- a path the user changed while the profile was active is left alone ---
+setup
+dots switch other --now >/dev/null 2>&1
+rm "$HOME/.config/foot"; mkdir "$HOME/.config/foot"; echo user > "$HOME/.config/foot/foot.ini"
+dots switch yomichi --now >/dev/null 2>&1
+check '[ "$(cat "$HOME/.config/foot/foot.ini" 2>/dev/null)" = user ]' "user-changed path kept"
+check '[ "$(readlink "$HOME/.config/hypr")" = "$T/repo/hypr" ]' "others still restored"
+
+# --- refusals change nothing ---
+setup
+dots switch broken --now >/dev/null 2>&1; rc=$?
+check '[ $rc -ne 0 ]' "missing requirement refused"
+check '[ "$(readlink "$HOME/.config/hypr")" = "$T/repo/hypr" ]' "refused switch left hypr"
+dots switch missing --now >/dev/null 2>&1; rc=$?
+check '[ $rc -ne 0 ]' "missing source refused"
+check '[ "$(readlink "$HOME/.config/hypr")" = "$T/repo/hypr" ]' "missing source left hypr"
+dots switch nosuch --now >/dev/null 2>&1; rc=$?
+check '[ $rc -ne 0 ]' "unknown profile refused"
+unset YOMICHI_SESSION
+dots switch other >/dev/null 2>&1; rc=$?
+check '[ $rc -eq 0 ] && [ ! -e "$(S)/pending" ] && [ "$(dots status --name)" = other ]' "switch outside the loop applies now (relogin)"
+
+# --- session loop: switch request, normal logout, crash fallback ---
+setup
+mkdir -p "$T/bin"   # fake start-hyprland, first on PATH; setup never removes it
+cat > "$T/bin/start-hyprland" <<'EOF'
+#!/usr/bin/env bash
+# fake Hyprland: runs the scripted action for this run number
+n=$(( $(cat "$T/runs" 2>/dev/null || echo 0) + 1 )); echo $n > "$T/runs"
+echo "$(readlink "$HOME/.config/hypr")" >> "$T/hypr-seen"
+case $(sed -n "${n}p" "$T/script") in
+  switch-other)   "$Y/bin/dots" switch other ;;
+  switch-yomichi) "$Y/bin/dots" switch yomichi ;;
+  crash)          exit 1 ;;
+  logout)         exit 0 ;;
+esac
+exit 0
+EOF
+chmod +x "$T/bin/start-hyprland"
+export T Y PATH="$T/bin:$PATH" DOTS_CRASH_WINDOW=30
+printf '%s\n' switch-other switch-yomichi logout > "$T/script"
+"$Y/bin/yomichi-session" >/dev/null 2>&1
+check '[ "$(cat "$T/runs")" = 3 ]' "loop ran Hyprland three times"
+check '[ "$(sed -n 2p "$T/hypr-seen")" = "$T/src/hypr" ]' "second run saw the other profile"
+check '[ "$(sed -n 3p "$T/hypr-seen")" = "$T/repo/hypr" ]' "third run back on yomichi"
+check '[ "$(dots status --name)" = yomichi ]' "ended on yomichi"
+
+setup
+printf '%s\n' switch-other crash logout > "$T/script"
+"$Y/bin/yomichi-session" >/dev/null 2>&1
+check '[ "$(cat "$T/runs")" = 3 ]' "crash after switch restarted Hyprland"
+check '[ "$(sed -n 3p "$T/hypr-seen")" = "$T/repo/hypr" ]' "crash fell back to yomichi"
+check '[ "$(dots status --name)" = yomichi ]' "fallback recorded"
+
+setup
+printf '%s\n' logout > "$T/script"
+"$Y/bin/yomichi-session" >/dev/null 2>&1
+check '[ "$(cat "$T/runs")" = 1 ]' "plain logout ends the loop"
+
+echo "dots: $PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

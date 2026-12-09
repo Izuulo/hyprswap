@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# The login session: the greeter runs this instead of start-hyprland. It runs Hyprland in a loop so
+# `dots switch <profile>` can restart Hyprland with another profile without logging out.
+# Hyprland exits with a switch pending -> apply it, start again. Exits non-zero within
+# $DOTS_CRASH_WINDOW seconds of a switch -> back to yomichi, start again. Otherwise (log out) -> done.
+export YOMICHI_SESSION=1
+D=$(dirname "$(readlink -f "$0")")/dots
+S=${XDG_STATE_HOME:-$HOME/.local/state}/yomichi/dots
+LOG=$S/session.log
+mkdir -p "$S"
+echo $$ > "$S/session.pid"   # dots looks for the loop here (apps started outside Hyprland lack YOMICHI_SESSION)
+log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
+
+"$D" apply-pending 2>>"$LOG" || log "pending switch failed"
+while :; do
+  log "start $("$D" status --name)"
+  start-hyprland; rc=$?
+  log "hyprland exited ($rc)"
+  if [ -f "$S/pending" ]; then
+    "$D" apply-pending 2>>"$LOG" || log "switch failed, staying on $("$D" status --name)"
+    continue
+  fi
+  at=$(cat "$S/switched-at" 2>/dev/null || echo 0)
+  if [ "$rc" -ne 0 ] && [ $(( $(date +%s) - at )) -lt "${DOTS_CRASH_WINDOW:-20}" ] \
+     && [ "$("$D" status --name)" != yomichi ]; then
+    "$D" fallback 2>>"$LOG"
+    continue
+  fi
+  break
+done

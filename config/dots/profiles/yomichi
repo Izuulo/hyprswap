@@ -1,0 +1,3 @@
+# The base profile: this repo, as install.sh links it. It owns no paths; switching here undoes the others.
+name=yomichi
+ready=^menubar$
