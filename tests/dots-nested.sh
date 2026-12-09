@@ -56,6 +56,8 @@ bad() { echo "  FAIL  $*"; fail=$((fail + 1)); }
 
 # The profile's links; yomichi owns none, so give it what install.sh links for a session (hypr, quickshell, bar choice).
 "$Y/bin/dots" sandbox "$p" "$SB/home" || { echo "dots sandbox failed" >&2; exit 1; }
+mkdir -p "$SB/home/.local/bin"
+for f in "$Y"/bin/*; do [ -f "$f" ] && [ -x "$f" ] && ln -s "$f" "$SB/home/.local/bin/"; done   # as install.sh links them
 if [ ! -e "$SB/home/.config/hypr" ]; then
   mkdir -p "$SB/home/.config"
   ln -s "$Y/config/hypr" "$SB/home/.config/hypr"
@@ -85,6 +87,15 @@ hl.exec_cmd = function(cmd, ...)
         cmd = cmd .. " >> " .. os.getenv("DOTS_NESTED_LOG"):gsub("execs", "exec-out") .. " 2>&1"   -- output of each, for debugging
     end
     return real(cmd, ...)
+end
+-- Record what each key bind would run (binds.log), so the test can check the scripts exist in this profile
+local dsp_exec = hl.dsp.exec_cmd
+hl.dsp.exec_cmd = function(cmd, ...)
+    if type(cmd) == "string" then
+        local f = io.open(os.getenv("DOTS_NESTED_LOG"):gsub("execs", "binds"), "a")
+        if f then f:write(cmd, "\n"); f:close() end
+    end
+    return dsp_exec(cmd, ...)
 end
 dofile(home .. "/.config/hypr/hyprland.lua")
 EOF
@@ -159,6 +170,14 @@ if [ -n "$ready" ]; then
   done
   [ -n "$found" ] && ok "ready layer '$found' (matches $ready)" || bad "no layer matching '$ready' after ${T}s"
 fi
+
+# Key binds that run a script by absolute path: the script must exist in this profile (e.g. yomichi's scripts
+# reached through ~/.config/caelestia/yomichi-hypr under Caelestia, not Caelestia's ~/.config/hypr)
+missing=$(grep -o '^/[^ ]*' "$SB/binds.log" 2>/dev/null | sort -u | while read -r f; do [ -e "$f" ] || echo "$f"; done)
+nb=$(sort -u "$SB/binds.log" 2>/dev/null | wc -l)
+[ -z "$missing" ] && ok "$nb bind commands, every script they name exists" || bad "binds run missing scripts: $(echo $missing)"
+dups=$(hyprctl binds -j | jq -r '.[] | "\(.submap) \(.modmask) \(.key|ascii_downcase) \(.mouse)"' | sort | uniq -d)
+[ -z "$dups" ] && ok "no key is bound twice" || bad "keys bound twice (submap modmask key mouse): $(echo $dups)"
 
 # --exec: run a command against the live nested instance (HOME, XDG_RUNTIME_DIR and HYPRLAND_INSTANCE_SIGNATURE
 # point at it; NESTED_HOME too), then check the monitors again. For reproducing bugs, e.g. a relink + reload.
