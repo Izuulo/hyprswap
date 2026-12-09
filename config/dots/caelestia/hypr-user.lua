@@ -7,9 +7,22 @@ local dots = home .. "/.local/bin/dots"
 hl.monitor({ output = "DP-3", mode = "2560x1440@359.98", position = "0x984", scale = 1 })
 hl.monitor({ output = "DP-1", mode = "2560x1440@240.08", position = "2560x0", scale = 1, transform = 3 })
 
+-- Caelestia's execs.lua starts gnome-keyring and polkit-gnome. Both outlive Hyprland, and gnome-keyring takes
+-- org.freedesktop.secrets from KWallet: Electron apps then can't read their saved logins, in Caelestia and
+-- back in yomichi. Skip them and start what yomichi starts instead (config/hypr/hyprland.lua).
+local skip = { "^gnome%-keyring%-daemon", "polkit%-gnome%-authentication%-agent" }
+local exec_cmd = hl.exec_cmd
+hl.exec_cmd = function(cmd, ...)
+    for _, pat in ipairs(skip) do
+        if type(cmd) == "string" and cmd:find(pat) then return end
+    end
+    return exec_cmd(cmd, ...)
+end
+
 hl.on("hyprland.start", function()
     hl.exec_cmd(dots .. " splash in")             -- "Welcome to Caelestia" until its bar is up (only right after a switch)
-    hl.exec_cmd("/usr/lib/pam_kwallet_init")      -- Brave keeps using KWallet, as in yomichi
+    hl.exec_cmd("/usr/lib/pam_kwallet_init")      -- unlock KWallet with the login password, as in yomichi
+    hl.exec_cmd("/usr/lib/polkit-kde-authentication-agent-1")
 end)
 
 -- The way back

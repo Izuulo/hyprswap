@@ -4,6 +4,14 @@
 name=Caelestia
 requires=caelestia qs foot
 ready=^caelestia-
+# Run before every switch here; each must pass or nothing changes (dots check caelestia runs them alone).
+check=$YOMICHI/config/dots/caelestia/check-shell.sh
+# Ended when you leave Caelestia (pkill -f patterns): what its Hyprland starts that outlives Hyprland.
+stop=qs -c caelestia
+stop=gammastep
+stop=geoclue-2.0/demos/agent
+stop=gnome-keyring-daemon --start
+stop=polkit-gnome-authentication-agent-1
 .config/hypr                   $DOTS_HOME/caelestia/hypr
 .config/fish                   $DOTS_HOME/caelestia/fish
 .config/foot                   $DOTS_HOME/caelestia/foot
