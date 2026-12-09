@@ -1,12 +1,13 @@
 # Caelestia (github.com/caelestia-dots): its Hyprland config, fish, foot, btop, fastfetch and starship,
-# from the clones in ~/.local/share/dots (dots install caelestia). Our own tweaks (monitors, apps, the way
-# back) are in config/dots/caelestia/ and load through Caelestia's hypr-user.lua / hypr-vars.lua hooks.
+# from the clones in ~/.local/share/dots (dots install caelestia). Caelestia's shell QML and our own tweaks
+# (look, monitors, apps, the way back) live in Izuulo/caelestia, cloned to external/caelestia by dots install; the
+# tweaks load through Caelestia's hypr-user.lua / hypr-vars.lua hooks.
 name=Caelestia
 requires=caelestia qs foot
 ready=^caelestia-
 # Run before every switch here; each must pass or nothing changes (dots check caelestia runs them alone).
-check=$YOMICHI/config/dots/caelestia/check-shell.sh
-check=$YOMICHI/config/dots/caelestia/check-execs.sh
+check=$YOMICHI/external/caelestia/checks/check-shell.sh
+check=$YOMICHI/external/caelestia/checks/check-execs.sh
 # Ended when you leave Caelestia (pkill -f patterns): what its Hyprland starts that outlives Hyprland.
 # Never a secret service (gnome-keyring): killing the owner of org.freedesktop.secrets leaves every app hanging
 # (docs/notes/2026-12-09-secrets-service-incident.md); check-execs.sh makes sure Caelestia never starts one.
@@ -20,9 +21,12 @@ stop=polkit-gnome-authentication-agent-1
 .config/btop                   $DOTS_HOME/caelestia/btop
 .config/fastfetch              $DOTS_HOME/caelestia/fastfetch
 .config/starship.toml          $DOTS_HOME/caelestia/starship.toml
-.config/caelestia/hypr-user.lua $YOMICHI/config/dots/caelestia/hypr-user.lua
-.config/caelestia/hypr-vars.lua $YOMICHI/config/dots/caelestia/hypr-vars.lua
+.config/caelestia/hypr-user.lua $YOMICHI/external/caelestia/hypr/hypr-user.lua
+.config/caelestia/hypr-vars.lua $YOMICHI/external/caelestia/hypr/hypr-vars.lua
+.config/caelestia/hypr-local.lua $YOMICHI/external/caelestia/hypr/local.lua
 # qs for Caelestia's shell (upstream Quickshell from a private prefix; hypr-user.lua puts it on PATH)
-.config/caelestia/bin          $YOMICHI/config/dots/caelestia/bin
+.config/caelestia/bin          $YOMICHI/external/caelestia/bin
+# Caelestia's shell from our repo (qs finds ~/.config/quickshell/caelestia before /etc/xdg/quickshell/caelestia)
+.config/quickshell/caelestia   $YOMICHI/external/caelestia/shell
 # yomichi's hypr folder, for the shared keybinds (binds-shared.lua) and the scripts they run
 .config/caelestia/yomichi-hypr $YOMICHI/config/hypr

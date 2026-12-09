@@ -5,10 +5,11 @@
 #
 # Why a private Quickshell: caelestia-shell needs upstream quickshell-git, but the system qs is noctalia-qs, which
 # skwd-wall needs and which runs every yomichi shell. So upstream is built into $QS_UPSTREAM and only Caelestia's
-# shell uses it (config/dots/caelestia/bin/qs, put on PATH by the profile's hypr-user.lua). Quickshell uses private
+# shell uses it (external/caelestia/bin/qs from Izuulo/caelestia, put on PATH by the profile's hypr-user.lua). Quickshell uses private
 # Qt APIs, so it is rebuilt whenever the system Qt version changes (the stamp file records what it was built for).
 set -euo pipefail
 D=${DOTS_HOME:-$HOME/.local/share/dots}
+YOMICHI_DIR=${YOMICHI:-$(cd "$(dirname "$(readlink -f "$0")")/../../.." && pwd)}
 QS_UPSTREAM=${QS_UPSTREAM:-$HOME/.local/opt/quickshell-upstream}
 SRC=${QS_SRC:-$HOME/.local/src}
 QS_REV=9b0f339b19057f4731bf3b48293307d7ef241671   # quickshell-mirror/quickshell master, 2026-12-09 (0.3.2+)
@@ -21,7 +22,12 @@ fetch() {  # fetch <dir> <url>
   else timeout 120 git clone -q --depth 1 "$2" "$D/$1" && echo "cloned $D/$1"; fi
 }
 fetch caelestia       https://github.com/caelestia-dots/caelestia.git
-fetch caelestia-shell https://github.com/caelestia-dots/shell.git   # source to read; the shell runs from the AUR package
+# Izuulo/caelestia: Caelestia's shell QML (our fork, run as ~/.config/quickshell/caelestia) and our Hyprland hooks.
+# The AUR caelestia-shell package still provides the C++ plugin; its version must match shell/.upstream-version.
+R=$YOMICHI_DIR/external/caelestia
+if [ -d "$R/.git" ]; then timeout 120 git -C "$R" pull -q --ff-only && echo "updated $R"
+else timeout 120 git clone -q https://github.com/Izuulo/caelestia.git "$R" && echo "cloned $R"; fi
+[ -f "$R/hypr/local.lua" ] || { cp "$R/hypr/local.example.lua" "$R/hypr/local.lua" && echo "created $R/hypr/local.lua (add your monitors)"; }
 mkdir -p "$HOME/.config/caelestia"
 
 missing=()

@@ -175,7 +175,7 @@ DOTS_QUICK=5 "$Y/bin/yomichi-session" >/dev/null 2>&1; rc=$?
 check '[ "$(cat "$T/runs")" = 3 ] && [ $rc -ne 0 ]' "three quick exits give up with an error"
 
 # The caelestia profile's qs wrapper: `-c caelestia` goes to the private upstream build, everything else to the system qs
-W=$Y/config/dots/caelestia/bin/qs
+W=$Y/external/caelestia/bin/qs
 mkdir -p "$T/up/bin"
 printf '#!/bin/sh\necho "upstream QML=$QML_IMPORT_PATH $*"\n' > "$T/up/bin/qs"; printf '#!/bin/sh\necho "system $*"\n' > "$T/sysqs"
 chmod +x "$T/up/bin/qs" "$T/sysqs"
@@ -185,6 +185,9 @@ check '[ "$(qsw --config=caelestia list)" = "upstream QML=$T/up/lib/qt6/qml --co
 check '[ "$(qsw -c spotlight ipc call x)" = "system -c spotlight ipc call x" ]' "other configs stay on the system qs"
 check '[ "$(qsw -p caelestia)" = "system -p caelestia" ]' "a path named caelestia is not the config"
 check '[ "$(QS_UPSTREAM=$T/none QS_SYSTEM=$T/sysqs "$W" -c caelestia)" = "system -c caelestia" ]' "no upstream build: falls back to the system qs"
+# the caelestia profile takes Caelestia's shell and our hooks from Izuulo/caelestia (external/caelestia)
+check 'grep -qE "^\.config/quickshell/caelestia +\\\$YOMICHI/external/caelestia/shell$" "$Y/config/dots/profiles/caelestia"' "caelestia profile links its shell from external/caelestia"
+check '! grep -q "config/dots/caelestia" "$Y/config/dots/profiles/caelestia"' "caelestia profile no longer uses config/dots/caelestia"
 # dots install passes its arguments on
 printf '#!/bin/sh\necho "args: $*"\n' > "$T/profiles/other.install"; chmod +x "$T/profiles/other.install"
 check '[ "$(dots install other --rebuild-qs)" = "args: --rebuild-qs" ]' "dots install passes arguments to the install script"
