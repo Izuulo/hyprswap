@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# Nested test tier for `dots` profiles (step 3 of "How to test safely" in the 2026-12-08 switch report):
+# start the profile's whole Hyprland as a window inside the running session and check that its shell comes up and
+# its monitor rules apply, without switching, logging out or touching the running desktop.
+#   tests/dots-nested.sh <profile> [--timeout S] [--keep] [--shot] [--exec CMD]
+#     --timeout S  how long to wait for the profile's ready= layer (default 45)
+#     --keep       leave the sandbox folder (logs, execs.log, screenshots) instead of deleting it
+#     --shot       save a screenshot of each fake monitor to the sandbox (implies --keep)
+#     --exec CMD   afterwards run CMD (sh) against the nested instance and check the monitors again
+#
+# Isolation: the nested Hyprland runs with
+#   - HOME = a throwaway home holding the profile's links (`dots sandbox`), plus yomichi's base links for `yomichi`
+#   - its own XDG_RUNTIME_DIR (so its instance, qs instances and sockets live in the sandbox, and systemctl --user
+#     can't find the user manager), its own session bus (dbus-run-session), env -i (nothing inherited but PATH/LANG)
+#   - stub pkill/killall/systemctl/notify-send first on PATH (scripts like bar.sh `pkill -x waybar`)
+#   - a wrapper config (nested.lua) that skips startup commands with side effects outside the sandbox (keyrings,
+#     polkit agents, KWallet, hypridle, matugen/wallpaper hooks, mpris-proxy, gammastep, ...) and logs every exec
+# Monitors: the nested instance gets headless outputs named like the real ones (DP-3, DP-1), so the profile's
+# monitor rules apply to them; each is compared with the rule in yomichi's config/hypr/hyprland.lua.
+# The window opens on workspace 5 without focus. Cleanup ends only processes carrying this sandbox's runtime dir.
+set -uo pipefail
+Y=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+
+if [ "${1:-}" = --inner ]; then   # run by the outer Hyprland's exec_cmd: become the nested session
+  SB=$2
+  exec env -i HOME="$SB/home" XDG_RUNTIME_DIR="$SB/r" WAYLAND_DISPLAY="$(cat "$SB/parent-wayland")" \
+    PATH="$SB/stub:$(cat "$SB/path")" LANG="${LANG:-C.UTF-8}" XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Hyprland \
+    DOTS_NESTED=1 DOTS_NESTED_LOG="$SB/execs.log" QS_UPSTREAM="$(cat "$SB/qs-upstream")" \
+    dbus-run-session -- Hyprland -c "$SB/nested.lua" > "$SB/hyprland.log" 2>&1
+fi
+
+p=${1:?usage: tests/dots-nested.sh <profile> [--timeout S] [--keep] [--shot]}; shift
+T=45; keep=""; shot=""; then=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    --timeout) T=$2; shift ;;
+    --keep) keep=1 ;;
+    --shot) shot=1; keep=1 ;;
+    --exec) then=$2; shift ;;
+    *) echo "unknown option $1" >&2; exit 2 ;;
+  esac; shift
+done
+PF=$Y/config/dots/profiles/$p
+[ -f "$PF" ] || { echo "no profile $p" >&2; exit 2; }
+[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && [ -n "${WAYLAND_DISPLAY:-}" ] || { echo "needs a running Hyprland session" >&2; exit 2; }
+ready=$(sed -n 's/^ready=//p' "$PF" | tail -1)
+
+SB=$(mktemp -d /tmp/dn.XXXXXX)   # short: unix socket paths (run/hypr/<61-char instance>/.socket2.sock) max 108 bytes
+mkdir -p "$SB/home" "$SB/r" "$SB/stub"; chmod 700 "$SB/r"
+case $WAYLAND_DISPLAY in /*) echo "$WAYLAND_DISPLAY" ;; *) echo "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ;; esac > "$SB/parent-wayland"
+echo "$PATH" > "$SB/path"
+echo "${QS_UPSTREAM:-$HOME/.local/opt/quickshell-upstream}" > "$SB/qs-upstream"   # the private Quickshell lives in the real home
+pass=0; fail=0
+ok()  { echo "  ok    $*"; pass=$((pass + 1)); }
+bad() { echo "  FAIL  $*"; fail=$((fail + 1)); }
+
+# The profile's links; yomichi owns none, so give it what install.sh links for a session (hypr, quickshell, bar choice).
+"$Y/bin/dots" sandbox "$p" "$SB/home" || { echo "dots sandbox failed" >&2; exit 1; }
+if [ ! -e "$SB/home/.config/hypr" ]; then
+  mkdir -p "$SB/home/.config"
+  ln -s "$Y/config/hypr" "$SB/home/.config/hypr"
+  ln -s "$HOME/.config/quickshell" "$SB/home/.config/quickshell"
+  [ -d "$HOME/.config/menubar" ] && cp -r "$HOME/.config/menubar" "$SB/home/.config/menubar"
+fi
+
+for c in pkill killall systemctl notify-send; do   # never reach real processes or the real user manager
+  printf '#!/bin/sh\necho "nested: skipped %s $*" >> "%s/execs.log"\nexit 1\n' "$c" "$SB" > "$SB/stub/$c"
+  chmod +x "$SB/stub/$c"
+done
+cat > "$SB/nested.lua" <<'EOF'
+-- tests/dots-nested.sh: load the profile's real config, skipping startup commands that reach outside the sandbox.
+local home = os.getenv("HOME")
+package.path = home .. "/.config/hypr/?.lua;" .. home .. "/.config/hypr/?/init.lua;" .. package.path
+local deny = { "gnome%-keyring", "polkit", "pam_kwallet", "kwallet", "ksecretd", "hypridle", "hyprlock", "lock%.sh",
+               "mpris%-proxy", "gammastep", "geoclue", "trash%-empty", "systemctl", "wallpaper%.sh", "skwd", "matugen",
+               "wooting", "overview%-daemon", "spotlight/scripts/start", "awww", "ydotool" }
+local real = hl.exec_cmd
+local function log(s) local f = io.open(os.getenv("DOTS_NESTED_LOG"), "a"); if f then f:write(s, "\n"); f:close() end end
+hl.exec_cmd = function(cmd, ...)
+    if type(cmd) == "string" then
+        for _, pat in ipairs(deny) do
+            if cmd:find(pat) then log("skip  " .. cmd); return end
+        end
+        log("run   " .. cmd)
+        cmd = cmd .. " >> " .. os.getenv("DOTS_NESTED_LOG"):gsub("execs", "exec-out") .. " 2>&1"   -- output of each, for debugging
+    end
+    return real(cmd, ...)
+end
+dofile(home .. "/.config/hypr/hyprland.lua")
+EOF
+
+echo "nested $p (sandbox $SB)"
+cmd="$Y/tests/dots-nested.sh --inner $SB"
+hyprctl dispatch "hl.dsp.exec_cmd(\"$cmd\", { workspace = \"5 silent\", no_focus = true })" >/dev/null
+
+# Talk to the nested instance from here on
+export XDG_RUNTIME_DIR=$SB/r
+sock=""
+for _ in $(seq 100); do
+  sock=$(ls -d "$SB"/r/hypr/*/ 2>/dev/null | head -1)
+  [ -n "$sock" ] && [ -S "$sock/.socket.sock" ] && break
+  sleep 0.2
+done
+cleanup() {
+  [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && timeout 3 hyprctl dispatch 'hl.dsp.exit()' >/dev/null 2>&1
+  for _ in $(seq 25); do
+    pids=$(grep -lsz "^XDG_RUNTIME_DIR=$SB/r\$" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3)
+    [ -z "$pids" ] && break
+    sleep 0.2
+  done
+  # whatever outlived the nested Hyprland (daemonized shells): only ours, found by this sandbox's runtime dir
+  for pid in $(grep -lsz "^XDG_RUNTIME_DIR=$SB/r\$" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3); do
+    [ "$(stat -c %u "/proc/$pid" 2>/dev/null)" = "$(id -u)" ] && kill "$pid" 2>/dev/null
+  done
+  if [ -n "$keep" ]; then echo "kept: $SB"; else rm -rf "$SB"; fi
+}
+trap cleanup EXIT
+if [ -z "$sock" ] || [ ! -S "$sock/.socket.sock" ]; then
+  bad "nested Hyprland didn't start (log: $SB/hyprland.log, $SB/r/hypr/*/hyprland.log)"; grep -E "ERR|CRIT" "$SB/hyprland.log" "$SB"/r/hypr/*/hyprland.log 2>/dev/null | tail -5; keep=1; exit 1
+fi
+export HYPRLAND_INSTANCE_SIGNATURE=$(basename "$sock")
+ok "nested Hyprland up ($(hyprctl version -j | jq -r .tag))"
+errs=$(hyprctl configerrors 2>/dev/null | grep -v '^$' | grep -vi 'no errors')
+[ -z "$errs" ] && ok "config loaded without errors" || bad "config errors: $(head -3 <<<"$errs")"
+
+# Fake monitors with the real names, so the monitor rules for them apply
+names=$(sed -n 's/^hl\.monitor({ *output *= *"\([^"]\+\)".*/\1/p' "$Y/config/hypr/hyprland.lua")
+for n in $names; do hyprctl output create headless "$n" >/dev/null 2>&1; done
+sleep 1
+check_monitors() {  # each fake monitor against its rule in yomichi's hyprland.lua
+  local mons rule mode pos tr w h hz x yy got gw gh ghz gx gy gt want is
+  mons=$(hyprctl monitors -j)
+  for n in $names; do
+    rule=$(grep "^hl\.monitor({ *output *= *\"$n\"" "$Y/config/hypr/hyprland.lua")
+    mode=$(sed -n 's/.*mode *= *"\([^"]*\)".*/\1/p' <<<"$rule"); pos=$(sed -n 's/.*position *= *"\([^"]*\)".*/\1/p' <<<"$rule")
+    tr=$(sed -n 's/.*transform *= *\([0-9]\).*/\1/p' <<<"$rule"); tr=${tr:-0}
+    w=${mode%%x*}; h=${mode#*x}; h=${h%%@*}; hz=${mode#*@}; x=${pos%%x*}; yy=${pos#*x}
+    got=$(jq -r --arg n "$n" '.[] | select(.name == $n) | "\(.width) \(.height) \(.refreshRate) \(.x) \(.y) \(.transform)"' <<<"$mons")
+    if [ -z "$got" ]; then bad "$n: no such monitor in the nested instance"; continue; fi
+    read -r gw gh ghz gx gy gt <<<"$got"
+    want="${w}x${h}@${hz} at ${x}x${yy} transform $tr"; is="${gw}x${gh}@${ghz} at ${gx}x${gy} transform $gt"
+    if [ "$gw" = "$w" ] && [ "$gh" = "$h" ] && [ "$gx" = "$x" ] && [ "$gy" = "$yy" ] && [ "$gt" = "$tr" ] \
+       && awk -v a="$ghz" -v b="$hz" 'BEGIN { exit !((a - b) < 0.5 && (b - a) < 0.5) }'; then
+      ok "$n: $is"
+    else
+      bad "$n: $is, expected $want"
+    fi
+  done
+}
+check_monitors
+
+# The profile's shell: its ready= layer must show up
+if [ -n "$ready" ]; then
+  found=""
+  for _ in $(seq $((T * 2))); do
+    found=$(hyprctl layers -j 2>/dev/null | jq -r '.. | .namespace? // empty' | grep -E -m1 -- "$ready")
+    [ -n "$found" ] && break
+    sleep 0.5
+  done
+  [ -n "$found" ] && ok "ready layer '$found' (matches $ready)" || bad "no layer matching '$ready' after ${T}s"
+fi
+
+# --exec: run a command against the live nested instance (HOME, XDG_RUNTIME_DIR and HYPRLAND_INSTANCE_SIGNATURE
+# point at it; NESTED_HOME too), then check the monitors again. For reproducing bugs, e.g. a relink + reload.
+if [ -n "$then" ]; then
+  echo "  exec  $then"
+  (export NESTED_HOME=$SB/home HOME=$SB/home; cd "$SB/home" && sh -c "$then") 2>&1 | sed 's/^/        /'
+  sleep 1
+  check_monitors
+fi
+
+if [ -n "$shot" ] && command -v grim >/dev/null; then
+  sleep 2
+  for n in $names; do
+    WAYLAND_DISPLAY=$(ls "$SB"/r/wayland-* 2>/dev/null | grep -v lock | head -1) grim -o "$n" "$SB/$n.png" 2>/dev/null \
+      && echo "  shot  $SB/$n.png"
+  done
+fi
+[ -s "$SB/execs.log" ] && { echo "  startup commands (execs.log; their output is in exec-out.log):"; sed 's/^/    /' "$SB/execs.log"; }
+echo "$pass passed, $fail failed"
+[ "$fail" -eq 0 ]
