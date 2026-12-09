@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tests for bin/dots and bin/yomichi-session against a throwaway $HOME. Run: tests/dots.test.sh
+# Tests for bin/dots and bin/yomichi-session against a throwaway $HOME, in a sandbox. Run: tests/dots.test.sh
+# The filesystem safety of a switch (backups, rollback, interruptions, bad paths) is in tests/dots-safety.test.sh.
 set -uo pipefail
-Y=$(cd "$(dirname "$0")/.." && pwd)
+. "$(dirname "$0")/lib/sandbox.sh"   # real home hidden and read-only, no desktop reachable
+Y=$SANDBOX_REPO
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 PASS=0 FAIL=0

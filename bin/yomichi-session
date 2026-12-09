@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The login session: the greeter runs this (through user-session.sh) instead of start-hyprland. It runs Hyprland
 # in a loop so `dots switch <profile>` can restart Hyprland with another profile without logging out.
+#   before every start                            -> undo a switch that was interrupted half way (dots repair).
 #   Hyprland exits with a switch pending          -> apply it, start again.
 #   it exits soon after a switch (crash or not)   -> back to yomichi, start again.
 #   it exits within $DOTS_QUICK s, 3 times in a row -> give up (back to the login screen), never loop forever.
@@ -22,6 +23,8 @@ while :; do
   start-hyprland; rc=$?
   ran=$(( $(date +%s) - t0 ))
   log "hyprland exited ($rc) after ${ran}s"
+  # A `dots switch --now` killed half way (logout, crash) is undone before anything else; no-op otherwise.
+  "$D" repair --quiet >/dev/null 2>>"$LOG" || log "repair: dots exited $?, now on $(profile)"
   if [ -f "$S/pending" ]; then
     quick=0
     "$D" apply-pending 2>>"$LOG" || log "switch: dots exited $?, now on $(profile)"
