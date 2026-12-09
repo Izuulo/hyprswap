@@ -61,7 +61,7 @@ if [ "${1:-}" = --nested ]; then
   # non-atomic, hypr-last deactivate let an auto-reload run Caelestia's config without hypr-user.lua (bug 5).
   step "nested Hyprland: dots --now round trip keeps the monitors"
   out=$("$Y/tests/dots-nested.sh" yomichi --exec "
-    export XDG_STATE_HOME=\$NESTED_HOME/.local/state DOTS_HOME=$HOME/.local/share/dots DOTS_NO_CHECKS=1 DOTS_NO_STOP=1 DOTS_NO_NOTIFY=1 DOTS_NO_SPLASH=1
+    export XDG_STATE_HOME=\$NESTED_HOME/.local/state DOTS_HOME=$HOME/.local/share/dots DOTS_NO_CHECKS=1 DOTS_NO_STOP=1 DOTS_NO_NOTIFY=1 DOTS_NO_SPLASH=1 DOTS_YES=1
     $Y/bin/dots switch caelestia --now && sleep 1.5 && $Y/bin/dots switch yomichi --now && sleep 1.5
     [ \"\$(readlink .config/hypr)\" = $Y/config/hypr ] || { echo 'FAIL  ~/.config/hypr not back on yomichi'; exit 1; }
     ls .config/caelestia/hypr-*.lua 2>/dev/null && { echo 'FAIL  stray files left in .config/caelestia'; exit 1; }

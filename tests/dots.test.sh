@@ -15,7 +15,7 @@ setup() {
   rm -rf "$T/home" "$T/src" "$T/profiles" "$T/runs" "$T/hypr-seen"
   mkdir -p "$T/home/.config/real-fish" "$T/src/hypr" "$T/src/fish" "$T/src/foot" "$T/profiles" "$T/repo/hypr"
   export HOME=$T/home XDG_STATE_HOME=$T/home/.local/state DOTS_PROFILES=$T/profiles DOTS_HOME=$T/src
-  export DOTS_NO_SPLASH=1 DOTS_NO_EXIT=1 DOTS_NO_NOTIFY=1 DOTS_SECRETS_OWNER=ksecretd
+  export DOTS_NO_SPLASH=1 DOTS_NO_EXIT=1 DOTS_NO_NOTIFY=1 DOTS_SECRETS_OWNER=ksecretd DOTS_YES=1
   ln -s "$T/repo/hypr" "$HOME/.config/hypr"              # like install.sh: a link into the repo
   mv "$HOME/.config/real-fish" "$HOME/.config/fish"      # a real directory
   echo mine > "$HOME/.config/fish/config.fish"

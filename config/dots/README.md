@@ -4,25 +4,53 @@ Switch the whole desktop between this repo (`yomichi`) and another setup such as
 [Caelestia](https://github.com/caelestia-dots/caelestia) with one command:
 
 ```sh
+dots init                # once: record your setup (a manifest and a backup of every path a profile can take over)
 dots install caelestia   # clone Caelestia into ~/.local/share/dots, list missing packages
+dots plan caelestia      # what a switch would do, in plain words; changes nothing
 dots switch caelestia    # "Switching to Caelestia" overlay, Hyprland restarts with its configs
 dots switch yomichi      # back (Super+Ctrl+Alt+Y inside Caelestia, Super+Ctrl+Alt+C in yomichi goes there)
 dots list | dots status
 ```
 
+Your setup is the base:
+- The base is whatever you had before dots: it owns no paths, switching to it undoes the active profile, and every
+  recovery lands on it. Its name is in `~/.config/dots/config` (`base=<name>`, written by `dots init`, change it
+  with `dots init --base <name>`). Without a config it is `yomichi` when a profile of that name exists (installs from
+  before `dots init`), otherwise `home`, shown as "Your setup". A profile that owns paths can't be the base.
+- `dots init` writes the config, creates the state folders, takes a **manifest** of every path the installed profiles
+  can take over (and the folders on the way to them): one line per path and per file inside a real folder, with its
+  type, mode, link target and sha256. It also makes a **backup**: a `tar --xattrs` of those paths, links stored as
+  links, in `~/.local/state/yomichi/dots/backups/<date>-init.tar` (folder mode 700). Before a profile's first switch,
+  its paths get the same treatment (`<date>-first-<profile>.tar`). Backups are kept.
+- `dots verify` (on the base) compares the home with the latest manifest and lists every difference: your own
+  edits show up there, and so would a dots bug. Exit 0 when nothing differs, 1 when something does.
+- `dots restore-backup <file>` is the last resort, for when the stash itself is lost: on the base, it lists the
+  paths, asks, moves what is there now into the stash (never deletes it) and unpacks the backup's copies, then checks
+  them against the manifest. Without a terminal it refuses unless given `--yes`.
+
+Plans:
+- One function, `plan`, decides every step of a switch from what is on disk now: put back what the current profile
+  changed (relink, remove, move back from the stash, remove an empty folder, or keep a path you changed since),
+  create missing folders, put real files and folders aside, link. The switch itself only carries out those lines,
+  so `dots switch <p> --dry-run` and `dots plan <p>` show exactly what will happen, including the second half of a
+  switch from one profile to another, and say why when the switch would be refused (exit non-zero then).
+  `dots plan <p> --raw` prints the steps one tab-separated line each.
+- `dots switch` from a terminal shows the plan and asks `Switch? [y/N]`; `--yes` (or `DOTS_YES=1`) skips that. Key
+  binds, the overlay and the session loop have no terminal, so they never ask.
+
 How it works:
 - The login screen starts `bin/yomichi-session`, which runs Hyprland in a loop. `dots switch` asks the loop to
   swap profiles and exits Hyprland; the loop relinks the configs and starts Hyprland again, so there is no logout.
   Without the loop, `dots switch` relinks and logs out instead; log back in to land in the new profile.
-- A profile (`profiles/<name>`) lists the paths under `$HOME` it takes over. `yomichi` owns none: it is what
-  `install.sh` set up. Switching remembers what each path was (link, real folder, or nothing) and restores
+- A profile (`profiles/<name>`) lists the paths under `$HOME` it takes over. The base (`yomichi` here) owns none: it
+  is what `install.sh` set up. Switching remembers what each path was (link, real folder, or nothing) and restores
   exactly that when you leave. Real files are moved to `~/.local/state/yomichi/dots/stash`, never deleted.
 - Every change is written to `applied-<profile>.tsv` before it is made, and each one is a single rename, so a switch
   that fails, is killed or loses power half way can always be undone: the next `dots` run (or the session loop
-  before it starts Hyprland) puts everything back to `yomichi`. `dots repair` does it on the spot, and
+  before it starts Hyprland) puts everything back to the base. `dots repair` does it on the spot, and
   `dots status` says when a switch is unfinished. One lock keeps two runs (a double key press) from overlapping.
 - Profile paths are checked before anything moves: only under `~/.config/` or `~/.local/share/`, no `..`, no
-  overlaps with each other, the repo, `$DOTS_HOME` or dots' state, never written through a symlinked folder, and
+  overlaps with each other, the repo, `$DOTS_HOME`, dots' state or its config, never written through a symlinked folder, and
   sources only from the repo or `$DOTS_HOME`. A path that can't be moved (permissions, another filesystem) refuses
   the switch, and so does a path that already points at the profile without a record (a lost state file), so a
   profile's own links can never be saved as "originals".
@@ -57,6 +85,9 @@ fingerprint of the live setup didn't change. Nothing it does touches the desktop
 read-only, there is no session bus or Hyprland socket, and kill/pkill only see the test's own processes. The safety
 suite compares full snapshots of a realistic fake home (modes, links, contents) and makes every step of a switch fail,
 get SIGTERM and get SIGKILL in turn (`DOTS_FAULT=fail@N|term@N|kill@N`), checking the home ends up byte-identical.
+It also checks that the plan equals the steps carried out (`DOTS_TRACE=<file>` logs them) for every kind of switch,
+that a dry run changes nothing at all, that a backup restores the fake home byte for byte, that `dots verify` finds
+injected changes, the confirm prompt (through a pseudo-terminal), and a setup with `base=home` and no yomichi profile.
 `tests/dots-safe.sh --nested` adds the nested tier: `tests/dots-nested.sh <profile>` starts the profile's whole
 Hyprland as a window on workspace 5 (no focus), with a throwaway `$HOME` holding the profile's links, its own
 `XDG_RUNTIME_DIR` and session bus, stub `pkill`/`systemctl`, and a deny-list for startup commands that reach outside

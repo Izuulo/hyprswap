@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
-# dots: switch the whole desktop between profiles (yomichi, caelestia, ...).
+# dots: switch the whole desktop between profiles (your setup, caelestia, ...).
+#   dots init [--base <name>]         first run: write ~/.config/dots/config, take a manifest and a backup of
+#                                     every path the profiles can take over (your setup as it is now)
 #   dots list                         profiles, * = current
-#   dots status [--name]              current profile, what it has linked, and any unfinished switch
+#   dots status [--name|--base]       current profile, what it has linked, and any unfinished switch
 #   dots switch <profile>             "Switching to ..." overlay, then Hyprland restarts with that profile
 #                                     (needs the yomichi-session loop, which the greeter starts; refused without it)
 #   dots switch <profile> --relogin   apply now and log out; log back in to land in it
 #   dots switch <profile> --now       only relink the configs and reload Hyprland, no overlay, no restart
 #                                     (for repairs: the old profile's apps keep running)
+#   dots switch <profile> --dry-run   say what the switch would do, change nothing (non-zero: it would be refused)
+#                                     From a terminal, a switch shows this plan and asks first; --yes skips that.
+#   dots plan <profile> [--raw]       the same plan (--raw: one tab-separated line per step)
 #   dots check <profile>              run the checks a switch runs first, change nothing
-#   dots repair                       finish undoing a switch that was interrupted or failed half way (back to yomichi)
+#   dots verify                       on your setup: list what differs from the latest manifest
+#   dots restore-backup <file> [--yes]  last resort: put the paths in a backup back (shows them and asks first)
+#   dots repair                       finish undoing a switch that was interrupted or failed half way (back to the base)
 #   dots confirm                      the new profile came up: stop treating the switch as tentative
 #   dots secrets [--fix]              who serves saved logins (must be KWallet's ksecretd); --fix hands it back
 #   dots install <profile> [args]     fetch what a profile needs (runs profiles/<name>.install [args];
@@ -17,17 +24,22 @@
 #   dots apply-pending                used by yomichi-session between two Hyprland runs
 #
 # A profile is a file in config/dots/profiles/: key=value lines (name, requires, ready, check, stop) and
-# "<path under $HOME>  <source>" lines. yomichi owns no paths: it is whatever install.sh linked.
-# Paths must be under ~/.config/ or ~/.local/share/, must not overlap each other, dots' state, the repo or
+# "<path under $HOME>  <source>" lines. The base is your own setup: it owns no paths, switching to it undoes the
+# active profile, and recovery always lands on it. It is named in ~/.config/dots/config (base=<name>); without one,
+# it is `yomichi` when a profile of that name exists (installs from before `dots init`), else `home` ("Your setup").
+# Paths must be under ~/.config/ or ~/.local/share/, must not overlap each other, dots' state or config, the repo or
 # $DOTS_HOME, and are never written through a symlinked folder; sources must be inside the repo or $DOTS_HOME.
 #
-# How a switch stays undoable: each change to a path is first appended to applied-<profile>.tsv (a write-ahead
-# record: path, what was there, where the original went, the link's source), then made. Originals that are real
-# files or folders are moved (never copied or deleted) into stash/. Every step is a single rename, and undoing a
-# record is idempotent: it works whether the step it describes happened or not. While a switch runs, `txn` exists;
-# if it is still there later (crash, kill, power cut, an error), the next dots run puts everything back to yomichi
-# first (the known-good base), as does the session loop before it starts Hyprland. One lock serializes all runs.
-# Spec: docs/specs/2026-12-08-dots-switch-design.md
+# How a switch stays undoable: `plan` alone decides the steps (create a folder, put an original aside, link, put
+# back) from what is on disk; activate/deactivate only carry out its lines, so `--dry-run` shows exactly what runs.
+# Each change to a path is first appended to applied-<profile>.tsv (a write-ahead record: path, what was there,
+# where the original went, the link's source), then made. Originals that are real files or folders are moved (never
+# copied or deleted) into stash/. Every step is a single rename, and undoing a record is idempotent: it works whether
+# the step it describes happened or not. While a switch runs, `txn` exists; if it is still there later (crash, kill,
+# power cut, an error), the next dots run puts everything back to the base first, as does the session loop before
+# it starts Hyprland. One lock serializes all runs. Before a profile's first switch, its paths are backed up (tar)
+# next to a manifest of your setup in backups/, for `dots verify` and `dots restore-backup`.
+# Spec: docs/specs/2026-12-08-dots-switch-design.md, docs/specs/2026-12-09-dots-for-everyone-design.md
 set -euo pipefail
 umask 022
 
@@ -35,8 +47,10 @@ Y=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 PROFILES=${DOTS_PROFILES:-$Y/config/dots/profiles}
 export DOTS_HOME=${DOTS_HOME:-$HOME/.local/share/dots} YOMICHI=$Y
 S=${XDG_STATE_HOME:-$HOME/.local/state}/yomichi/dots
-BASE=yomichi
-DRIFT="" LOCKED="" FAULT_N=0 H=""
+CONFD=${XDG_CONFIG_HOME:-$HOME/.config}/dots
+BASE=""
+DRIFT="" LOCKED="" FAULT_N=0 H="" DRY="" OUTCOME=""
+declare -A VIEW=()
 
 die()  { echo "dots: $*" >&2; exit 1; }
 warn() { echo "dots: $*" >&2; }
@@ -44,6 +58,9 @@ log()  { echo "$(date '+%F %T') $*" >> "$S/history.log" 2>/dev/null || true; }
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
 under() { [ "$1" = "$2" ] || [[ $1 == "$2"/* ]]; }             # under <path> <dir>: <path> is <dir> or inside it
 overlaps() { under "$1" "$2" || under "$2" "$1"; }
+tl() { local s=$1; [[ $s == "$H"/* ]] && s="~/${s#"$H"/}"; [[ $s == "$HOME"/* ]] && s="~/${s#"$HOME"/}"; echo "$s"; }
+trace() { [ -z "${DOTS_TRACE:-}" ] || printf '%s\n' "$1" >> "$DOTS_TRACE"; }   # tests: the plan lines carried out
+yes_given() { [ "${DOTS_YES:-}" = 1 ]; }
 
 home_ok() {  # refuse to run where a mistake would land outside a normal user's home
   [ "$(id -u)" -ne 0 ] || die "don't run dots as root: it would leave root-owned files in your home"
@@ -54,9 +71,30 @@ home_ok() {  # refuse to run where a mistake would land outside a normal user's 
 
 # --- profiles ---------------------------------------------------------------------------------------------------
 pname_ok() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ && $1 != *..* && $1 != *.install ]]; }
-pfile() { pname_ok "$1" || die "'$1' is not a profile name"; [ -f "$PROFILES/$1" ] || die "no profile '$1' (dots list)"; echo "$PROFILES/$1"; }
 key() { sed -n "s/^$2=//p" "$1" | tail -1; }                     # key <file> <key>
-title() { local t=""; pname_ok "$1" && [ -f "$PROFILES/$1" ] && t=$(key "$PROFILES/$1" name); echo "${t:-$1}"; }
+pfile() {  # the profile's file; the base needs none (it owns no paths), so it may be /dev/null
+  pname_ok "$1" || die "'$1' is not a profile name"
+  if [ -f "$PROFILES/$1" ]; then echo "$PROFILES/$1"
+  elif [ "$1" = "$BASE" ]; then echo /dev/null
+  else die "no profile '$1' (dots list)"; fi
+}
+title() {
+  local t=""
+  pname_ok "$1" && [ -f "$PROFILES/$1" ] && t=$(key "$PROFILES/$1" name)
+  [ -z "$t" ] && [ "$1" = "$BASE" ] && [ ! -f "$PROFILES/$1" ] && t="Your setup"
+  echo "${t:-$1}"
+}
+
+load_config() {  # BASE from ~/.config/dots/config (base=<name>)
+  local b=""
+  [ -f "$CONFD/config" ] && b=$(key "$CONFD/config" base)
+  if [ -z "$b" ]; then if [ -f "$PROFILES/yomichi" ]; then b=yomichi; else b=home; fi; fi
+  pname_ok "$b" || die "base=$b in $CONFD/config is not a profile name"
+  if [ -f "$PROFILES/$b" ] && [ -n "$(entries "$PROFILES/$b")" ]; then
+    die "base=$b in $CONFD/config: that profile owns paths, so it can't be your own setup (fix the config)"
+  fi
+  BASE=$b
+}
 
 entries() {  # entries <file>: "<dest>\t<source>" with $HOME/$DOTS_HOME/$YOMICHI expanded
   local f=$1 dest src
@@ -66,13 +104,14 @@ entries() {  # entries <file>: "<dest>\t<source>" with $HOME/$DOTS_HOME/$YOMICHI
     printf '%s\t%s\n' "$dest" "$src"
   done < "$f"
 }
+hypr_last() { awk -F'\t' '$1 == ".config/hypr" { h = $0; next } { print } END { if (h) print h }'; }  # Hyprland reloads on every change it sees there
 
 dest_problem() {  # dest_problem <dest>: says why <dest> can't be a profile path (nothing when it can)
   local d=$1 r
   case $d in */|*//*|*$'\t'*|*$'\n'*) echo "'$d' is not a clean relative path"; return ;; esac
   [[ $d == .config/?* || $d == .local/share/?* ]] || { echo "'$d' is not under .config/ or .local/share/"; return; }
   case /$d/ in */../*|*/./*) echo "'$d' has a . or .. part"; return ;; esac
-  for r in "$(realpath -m -- "$S")" "$(realpath -m -- "$DOTS_HOME")" "$(realpath -m -- "$Y")"; do
+  for r in "$(realpath -m -- "$S")" "$(realpath -m -- "$CONFD")" "$(realpath -m -- "$DOTS_HOME")" "$(realpath -m -- "$Y")"; do
     overlaps "$H/$d" "$r" && { echo "'$d' overlaps $r"; return; }
   done
   return 0
@@ -92,6 +131,7 @@ src_problem() {  # src_problem <source>: says why <source> can't be linked to
 validate() {  # validate <profile>: every path and source line is safe to act on, else die naming the first problem
   local p=$1 f dest src why e pat seen=()
   f=$(pfile "$p") || exit 1
+  if [ "$p" = "$BASE" ] && [ -n "$(entries "$f")" ]; then die "$p is the base (your own setup): it can't own paths"; fi
   while IFS=$'\t' read -r dest src; do
     why=$(dest_problem "$dest"); [ -z "$why" ] || die "$p: $why"
     [ -n "$src" ] || die "$p: '$dest' has no source"
@@ -115,12 +155,13 @@ target() {  # target <dest>: prints $H/<dest> when no folder on the way there is
 }
 
 move_problem() {  # move_problem <abs>: says why what is at <abs> couldn't be moved to the stash or replaced
-  local abs=$1 p=${1%/*}
+  local abs=$1 p=${1%/*} st=$S/stash
   while [ ! -e "$p" ]; do p=${p%/*}; done
   [ -w "$p" ] || { echo "$p is not writable"; return; }
+  [ -e "$st" ] || st=$S
   if [ -e "$abs" ] && [ ! -L "$abs" ]; then
     [ ! -d "$abs" ] || [ -w "$abs" ] || { echo "$abs can't be moved (no write permission on the folder itself)"; return; }
-    [ "$(stat -c %d -- "$abs")" = "$(stat -c %d -- "$S/stash")" ] \
+    [ "$(stat -c %d -- "$abs")" = "$(stat -c %d -- "$st")" ] \
       || { echo "$abs is on another filesystem than $S (moving it would be a copy, not a rename)"; return; }
   fi
   return 0
@@ -132,14 +173,14 @@ sandbox() {  # sandbox <profile> <dir>: a throwaway $HOME holding the profile's 
   while IFS=$'\t' read -r dest src; do mkdir -p "$(dirname "$2/$dest")"; ln -s "$src" "$2/$dest"; done < <(entries "$(pfile "$1")")
 }
 
-preflight() {  # preflight <profile>: refuse before touching anything
+preflight() {  # preflight <profile>: refuse before touching anything (DRY: create nothing either)
   local p=$1 f dest src c abs why missing="" sb out
   f=$(pfile "$p") || exit 1
   validate "$p"
   for c in $(key "$f" requires); do command -v "$c" >/dev/null || missing+=" $c"; done
   [ -z "$missing" ] || die "$p needs:$missing (try: dots install $p)"
-  mkdir -p "$S/stash" 2>/dev/null || true
-  [ -w "$S" ] && [ -w "$S/stash" ] || die "the state folder $S is not writable"
+  [ -n "$DRY" ] || mkdir -p "$S/stash" 2>/dev/null || true
+  [ -w "$S" ] && { [ ! -e "$S/stash" ] || [ -w "$S/stash" ]; } || die "the state folder $S is not writable"
   while IFS=$'\t' read -r dest src; do
     abs=$(target "$dest") || die "$p: refusing to touch ~/$dest"
     why=$(move_problem "$abs"); [ -z "$why" ] || die "$p: $why"
@@ -228,7 +269,198 @@ fault() {  # a numbered step where tests inject trouble: DOTS_FAULT=fail@N | kil
   return 0
 }
 
-# --- the filesystem steps ---------------------------------------------------------------------------------------
+# --- the plan: the only place that decides the steps of a switch ------------------------------------------------
+# A plan is tab-separated lines:
+#   restore <dest> <kind> <orig> <src> <outcome>   undo one record line; outcome = what it will do:
+#                                                   relink | remove | unstash | rmdir | keep | none | fail
+#   mkdir <dir>   stash <dest> <src>   link <dest> <kind> <orig> <src>   enter a profile, in this order
+#   recover | leave <p> | stop <p> <patterns> | backup <p> <n> | enter <p> | checks <n> | same <p> | refuse <why>
+#                                                   headings and notes, for people
+# The planners read the disk as it will be after the lines before them (VIEW), so the dry run of a switch from one
+# profile to another also gets the second half right. activate/deactivate carry out nothing but these lines and,
+# with DOTS_TRACE=<file>, log each one they carried out in the same format (the tests compare the two).
+disk_st() {  # disk_st <abs>: absent | dir | file | link<TAB><target>
+  if [ -L "$1" ]; then printf 'link\t%s\n' "$(readlink -- "$1")"
+  elif [ -d "$1" ]; then echo dir
+  elif [ -e "$1" ]; then echo file
+  else echo absent; fi
+}
+vst() {  # vst <rel>: what will be at ~/<rel> once the plan lines so far have run (VIEW: rel -> absent|dir|link..|real<TAB><abs>)
+  local r=$1 a v
+  if [ -n "${VIEW[$r]+x}" ]; then
+    v=${VIEW[$r]}
+    case $v in real$'\t'*) disk_st "${v#real$'\t'}" ;; *) echo "$v" ;; esac
+    return
+  fi
+  a=$r
+  while [[ $a == */* ]]; do
+    a=${a%/*}
+    [ -n "${VIEW[$a]+x}" ] || continue
+    v=${VIEW[$a]}
+    case $v in
+      real$'\t'*) disk_st "${v#real$'\t'}/${r#"$a"/}" ;;
+      link$'\t'*) echo via-link ;;
+      dir) disk_st "$H/$r" ;;
+      *) echo absent ;;
+    esac
+    return
+  done
+  disk_st "$H/$r"
+}
+way_ok() {  # way_ok <rel>: no folder on the way to ~/<rel> is (or will be) a symlink or a file
+  local a=$1
+  while [[ $a == */* ]]; do a=${a%/*}; case $(vst "$a") in link*|file|via-link) return 1 ;; esac; done
+}
+declare -A CLEANED=()
+view_empty() {  # view_empty <rel>: the folder will be empty (leftover temp links next to restored paths don't count)
+  local d=$1 e k
+  while IFS= read -r e; do
+    if [ -L "$H/$d/$e" ] && [[ $e == *.dots-tmp.?????? || $e == *.dots-new ]] && [ -n "${CLEANED[$d/${e%.dots-*}]+x}" ]; then continue; fi
+    [ "$(vst "$d/$e")" = absent ] || return 1
+  done < <(ls -A -- "$H/$d" 2>/dev/null)
+  for k in "${!VIEW[@]}"; do [[ $k == "$d"/* ]] && [ "${VIEW[$k]}" != absent ] && return 1; done
+  return 0
+}
+
+plan_leave() {  # plan_leave <profile>: undo its record, last line first (what restore_entry will do with each)
+  local rec=$S/applied-$1.tsv dest kind orig src cur out
+  [ -f "$rec" ] || return 0
+  while IFS=$'\t' read -r dest kind orig src; do
+    [ -n "$dest" ] || continue
+    out=fail
+    if way_ok "$dest"; then
+      CLEANED[$dest]=1
+      cur=$(vst "$dest")
+      if [ "$kind" = mkdir ]; then
+        out=none
+        if [ "$cur" = dir ] && view_empty "$dest"; then out=rmdir; VIEW[$dest]=absent; fi
+      elif [ "$cur" = "link"$'\t'"$src" ]; then             # still the profile's link: the original goes back
+        case $kind in
+          link)   out=relink; VIEW[$dest]=link$'\t'$orig ;;
+          absent) out=remove; VIEW[$dest]=absent ;;
+          stash)  if exists "$orig"; then out=unstash; VIEW[$dest]=real$'\t'$orig; fi ;;
+        esac
+      else                                                  # the step never happened, or the path was changed since
+        case $kind in
+          link)   if [ "$cur" = "link"$'\t'"$orig" ]; then out=none
+                  elif [ "$cur" = absent ]; then out=relink; VIEW[$dest]=link$'\t'$orig
+                  else out=keep; fi ;;
+          absent) if [ "$cur" = absent ]; then out=none; else out=keep; fi ;;
+          stash)  if ! exists "$orig"; then out=none
+                  elif [ "$cur" = absent ]; then out=unstash; VIEW[$dest]=real$'\t'$orig
+                  else out=keep; fi ;;
+          *)      out=keep ;;
+        esac
+      fi
+    fi
+    printf 'restore\t%s\t%s\t%s\t%s\t%s\n' "$dest" "$kind" "$orig" "$src" "$out"
+  done < <(tac -- "$rec")
+}
+
+plan_enter() {  # plan_enter <profile>: link its paths (~/.config/hypr last); a refuse line and 1 when it can't
+  local f dest src a rest v kind orig
+  f=$(pfile "$1") || return 1
+  while IFS=$'\t' read -r dest src; do
+    a="" rest=$dest
+    while [[ $rest == */* ]]; do
+      a=${a:+$a/}${rest%%/*}; rest=${rest#*/}
+      v=$(vst "$a")
+      case $v in
+        dir) ;;
+        absent) printf 'mkdir\t%s\n' "$a"; VIEW[$a]=dir ;;
+        link*|via-link) printf 'refuse\t%s\n' "~/$a is a symlink; not writing through it"; return 1 ;;
+        *) printf 'refuse\t%s\n' "~/$a is not a folder"; return 1 ;;
+      esac
+    done
+    v=$(vst "$dest")
+    case $v in
+      "link"$'\t'"$src") printf 'refuse\t%s\n' "~/$dest already points at $src without a record; not recording it as the original"; return 1 ;;
+      link$'\t'*) kind=link orig=${v#link$'\t'}
+        [[ $orig != *$'\t'* && $orig != *$'\n'* ]] || { printf 'refuse\t%s\n' "~/$dest's link target has a tab or newline; can't record it"; return 1; } ;;
+      absent) kind=absent orig=- ;;
+      dir|file) kind=stash orig=-; printf 'stash\t%s\t%s\n' "$dest" "$src" ;;
+      *) printf 'refuse\t%s\n' "~/$dest: a folder on the way will be a link"; return 1 ;;
+    esac
+    printf 'link\t%s\t%s\t%s\t%s\n' "$dest" "$kind" "$orig" "$src"
+    VIEW[$dest]=link$'\t'$src
+  done < <(entries "$f" | hypr_last)
+}
+
+stop_line() { local pats; [ -f "$PROFILES/$1" ] || return 0; pats=$(sed -n 's/^stop=//p' "$PROFILES/$1" | paste -sd ',' | sed 's/,/, /g'); [ -z "$pats" ] || printf 'stop\t%s\t%s\n' "$1" "$pats"; }
+
+plan_switch() {  # plan_switch <profile>: every line of a switch to <profile>, from what is on disk now
+  local to=$1 from p n
+  VIEW=(); CLEANED=()
+  if unfinished; then
+    printf 'recover\n'
+    for p in $(applied); do printf 'leave\t%s\n' "$p"; plan_leave "$p"; stop_line "$p"; done
+    from=$BASE
+  else
+    from=$(current)
+    if [ "$to" = "$from" ]; then printf 'same\t%s\n' "$to"; return 0; fi
+    if [ "$from" != "$BASE" ]; then printf 'leave\t%s\n' "$from"; plan_leave "$from"; stop_line "$from"; fi
+  fi
+  [ "$to" != "$BASE" ] || return 0
+  needs_first_use "$to" && printf 'backup\t%s\t%s\n' "$to" "$(entries "$(pfile "$to")" | wc -l)"
+  printf 'enter\t%s\n' "$to"
+  plan_enter "$to" || return 1
+  n=$(grep -c '^check=' "$(pfile "$to")" || true)
+  [ "${n:-0}" -eq 0 ] || printf 'checks\t%s\n' "$n"
+}
+
+describe() {  # describe <abs>: "real folder, 42 files, 180 KB" / "real file, 4 KB"
+  local n
+  if [ -d "$1" ] && [ ! -L "$1" ]; then
+    n=$(find "$1" -type f 2>/dev/null | wc -l)
+    printf 'real folder, %s file%s, %s KB' "$n" "$([ "$n" = 1 ] || echo s)" "$(du -sk -- "$1" 2>/dev/null | cut -f1)"
+  else printf 'real file, %s KB' "$(du -sk -- "$1" 2>/dev/null | cut -f1)"; fi
+}
+
+render_plan() {  # plan lines (stdin) in plain words
+  local line op a b c d e now
+  declare -A unst=()
+  while IFS= read -r line; do
+    IFS=$'\t' read -r op a b c d e <<<"$line"
+    case $op in
+      recover) echo "An earlier switch didn't finish; it is undone first (back to $(title "$BASE")):" ;;
+      leave)   echo "Put back what $(title "$a") changed:" ;;
+      restore) case $e in
+          relink)  echo "  will put back ~/$a → $(tl "$c") (link)" ;;
+          remove)  echo "  will remove ~/$a (nothing was there before)" ;;
+          unstash) echo "  will put back ~/$a from the stash ($(describe "$c"))"; unst[$a]=$c ;;
+          rmdir)   echo "  will remove the empty folder ~/$a/" ;;
+          keep)    if [ "$b" = stash ]; then echo "  will keep ~/$a as it is now (changed since; its original stays in $(tl "$c"))"
+                   else echo "  will keep ~/$a as it is now (changed since it was linked)"; fi ;;
+          fail)    echo "  can't put back ~/$a (a folder on the way changed, or its original is gone from the stash)" ;;
+        esac ;;
+      stop)    echo "  will stop: $b" ;;
+      backup)  echo "Back up first (the first switch to $(title "$a")): its $b path(s) → $(tl "$S/backups")/" ;;
+      enter)   echo "Link $(title "$a"):" ;;
+      mkdir)   echo "  will create ~/$a/" ;;
+      stash)   echo "  will put aside ~/$a ($(describe "${unst[$a]:-$H/$a}")) → stash" ;;
+      link)    case $b in link) now="now: link to $(tl "$c")" ;; absent) now="now: nothing there" ;; *) now="now: the real one, put aside above" ;; esac
+               echo "  will link ~/$a → $(tl "$d") ($now)" ;;
+      checks)  echo "will run checks: $a" ;;
+      same)    echo "already on $(title "$a"); nothing to do" ;;
+      refuse)  echo "won't switch: $a" ;;
+    esac
+  done
+}
+
+show_plan() {  # show_plan <profile> <raw> [checked]: print the plan; 1 when the switch would be refused
+  local to=$1 raw=$2 err pl rc=0
+  if [ "$to" = "$(current)" ] && ! unfinished; then pl=$(printf 'same\t%s' "$to")
+  elif [ "${3:-}" != checked ] && ! err=$(DRY=1 preflight "$to" 2>&1); then
+    pl=$(printf 'refuse\t%s' "$(tail -1 <<<"$err" | sed 's/^dots: //')"); rc=1
+  else
+    pl=$(plan_switch "$to") || rc=1
+    grep -q $'\tfail$' <<<"$pl" && rc=1
+  fi
+  if [ -n "$raw" ]; then printf '%s\n' "$pl"; else render_plan <<<"$pl"; fi
+  return $rc
+}
+
+# --- carrying out the plan --------------------------------------------------------------------------------------
 relink() {  # relink <target> <path>: point <path> at <target> in one rename (never a moment without it)
   local t
   if [ -e "$2" ] && [ ! -L "$2" ]; then warn "$2 is a real file or folder; not replacing it"; return 1; fi
@@ -243,61 +475,78 @@ wal() {  # wal <record> <dest> <kind> <orig> <src>: append a step, on disk befor
   printf '%s\t%s\t%s\t%s\n' "$2" "$3" "$4" "$5" >> "$1" || return 1
   sync -d -- "$1" 2>/dev/null || true
 }
-missing_dirs() {  # missing_dirs <dest>: the folders on the way to <dest> that don't exist yet, outermost first
-  local rest=$1 d=""
-  while [[ $rest == */* ]]; do d=${d:+$d/}${rest%%/*}; rest=${rest#*/}; exists "$H/$d" || echo "$d"; done
-}
 
-activate() {  # activate <profile>: link its paths, ~/.config/hypr last (Hyprland reloads on every change it sees there)
-  local p=$1 f rec stash dest src abs kind orig d
-  f=$(pfile "$p") || return 1
+activate() {  # activate <profile>: carry out plan_enter's lines, each recorded before it is made
+  local p=$1 rec pl stash line op a b c d abs orig
   rec=$S/applied-$p.tsv
   [ ! -e "$rec" ] || { warn "$rec already exists"; return 1; }
+  pl=$(VIEW=(); plan_enter "$p") || true
+  line=$(grep -m1 '^refuse' <<<"$pl" || true)
+  [ -z "$line" ] || { warn "${line#refuse$'\t'}"; return 1; }    # refused: nothing is touched
   mkdir -p "$S/stash" && stash=$(mktemp -d "$S/stash/$(date +%Y%m%d-%H%M%S)-$p.XXXXXX") || return 1
   : > "$rec" || return 1
-  while IFS=$'\t' read -r dest src; do
-    abs=$(target "$dest") || return 1
-    clean_tmp "$abs"
-    while IFS= read -r d; do                      # new parent folders are recorded too, so going back removes them
-      wal "$rec" "$d" mkdir - - || return 1
-      mkdir -- "$H/$d" || return 1
-      fault || return 1
-    done < <(missing_dirs "$dest")
-    if [ -L "$abs" ]; then
-      kind=link; orig=$(readlink -- "$abs")
-      [ "$orig" != "$src" ] || { warn "$abs already points at $src without a record; not recording it as the original"; return 1; }
-      [[ $orig != *$'\t'* && $orig != *$'\n'* ]] || { warn "$abs's link target has a tab or newline; can't record it"; return 1; }
-    elif [ -e "$abs" ]; then kind=stash; orig=$stash/$dest
-    else kind=absent; orig=-
-    fi
-    wal "$rec" "$dest" "$kind" "$orig" "$src" || return 1
-    fault || return 1
-    if [ "$kind" = stash ]; then
-      mkdir -p -- "${orig%/*}" && mv -T -- "$abs" "$orig" || return 1
-      fault || return 1
-    fi
-    relink "$src" "$abs" || return 1
-    fault || return 1
-  done < <(entries "$f" | awk -F'\t' '$1 == ".config/hypr" { h = $0; next } { print } END { if (h) print h }')
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    IFS=$'\t' read -r op a b c d <<<"$line"
+    case $op in
+      refuse) warn "$a"; return 1 ;;
+      mkdir)                                      # new parent folders are recorded too, so going back removes them
+        target "$a" >/dev/null || return 1
+        ! exists "$H/$a" || { warn "~/$a appeared after the plan was made"; return 1; }
+        wal "$rec" "$a" mkdir - - || return 1
+        mkdir -- "$H/$a" || return 1
+        fault || return 1 ;;
+      stash)
+        abs=$(target "$a") || return 1
+        clean_tmp "$abs"
+        [ -e "$abs" ] && [ ! -L "$abs" ] || { warn "$abs changed after the plan was made"; return 1; }
+        orig=$stash/$a
+        wal "$rec" "$a" stash "$orig" "$b" || return 1
+        fault || return 1
+        mkdir -p -- "${orig%/*}" && mv -T -- "$abs" "$orig" || return 1
+        fault || return 1 ;;
+      link)
+        abs=$(target "$a") || return 1
+        clean_tmp "$abs"
+        case $b in
+          link)   [ -L "$abs" ] && [ "$(readlink -- "$abs")" = "$c" ] || { warn "$abs changed after the plan was made"; return 1; }
+                  wal "$rec" "$a" link "$c" "$d" || return 1
+                  fault || return 1 ;;
+          absent) ! exists "$abs" || { warn "$abs appeared after the plan was made"; return 1; }
+                  wal "$rec" "$a" absent - "$d" || return 1
+                  fault || return 1 ;;
+          stash)  ! exists "$abs" || { warn "$abs came back after it was put aside"; return 1; } ;;  # recorded by its stash line
+          *)      warn "unknown kind '$b' in the plan"; return 1 ;;
+        esac
+        relink "$d" "$abs" || return 1
+        fault || return 1 ;;
+      *) warn "unknown plan line '$op'"; return 1 ;;
+    esac
+    trace "$line"
+  done <<<"$pl"
 }
 
 restore_entry() {  # restore_entry <dest> <kind> <orig> <src>: 0 restored (or nothing to do), 2 kept a change made since, 1 failed
-  local dest=$1 kind=$2 orig=$3 src=$4 abs aside
+  local dest=$1 kind=$2 orig=$3 src=$4 abs aside            # OUTCOME: what it did, in plan_leave's words
+  OUTCOME=fail
   abs=$(target "$dest") || return 1
   clean_tmp "$abs"
   if [ "$kind" = mkdir ]; then
+    OUTCOME=none
     [ -d "$abs" ] && [ ! -L "$abs" ] || return 0
     [ -z "$(ls -A -- "$abs")" ] || return 0                    # something new is inside: keep the folder
+    OUTCOME=rmdir
     rmdir -- "$abs" || return 1
     fault || return 1
     return 0
   fi
   if [ -L "$abs" ] && [ "$(readlink -- "$abs")" = "$src" ]; then   # still the profile's link: put the original back
     case $kind in
-      link)   relink "$orig" "$abs" || return 1 ;;
-      absent) rm -f -- "$abs" || return 1 ;;
+      link)   OUTCOME=relink; relink "$orig" "$abs" || return 1 ;;
+      absent) OUTCOME=remove; rm -f -- "$abs" || return 1 ;;
       stash)
-        exists "$orig" || { warn "$abs: its original ($orig) is gone from the stash; leaving the link"; return 1; }
+        exists "$orig" || { OUTCOME=fail; warn "$abs: its original ($orig) is gone from the stash; leaving the link"; return 1; }
+        OUTCOME=unstash
         aside=$(mktemp -u "$abs.dots-tmp.XXXXXX")
         mv -T -- "$abs" "$aside" || return 1
         fault || return 1
@@ -310,38 +559,53 @@ restore_entry() {  # restore_entry <dest> <kind> <orig> <src>: 0 restored (or no
   fi
   # Not the profile's link: the step was never made (an interrupted run), or the path was changed since.
   case $kind in
-    link)   if [ -L "$abs" ] && [ "$(readlink -- "$abs")" = "$orig" ]; then return 0; fi
-            if ! exists "$abs"; then relink "$orig" "$abs" || return 1; return 0; fi ;;
-    absent) exists "$abs" || return 0 ;;
-    stash)  exists "$orig" || return 0                                            # never moved away
-            if ! exists "$abs"; then mv -T -- "$orig" "$abs" || return 1; return 0; fi   # moved away, link never made
+    link)   if [ -L "$abs" ] && [ "$(readlink -- "$abs")" = "$orig" ]; then OUTCOME=none; return 0; fi
+            if ! exists "$abs"; then OUTCOME=relink; relink "$orig" "$abs" || return 1; return 0; fi ;;
+    absent) exists "$abs" || { OUTCOME=none; return 0; } ;;
+    stash)  exists "$orig" || { OUTCOME=none; return 0; }                                        # never moved away
+            if ! exists "$abs"; then OUTCOME=unstash; mv -T -- "$orig" "$abs" || return 1; return 0; fi   # moved away, link never made
+            OUTCOME=keep
             warn "$abs was changed while the profile was active; left as it is. Its original is in $orig"
             return 2 ;;
   esac
+  OUTCOME=keep
   warn "$abs was changed while the profile was active; left as it is"
   return 2
 }
 
-deactivate() {  # deactivate <profile>: undo its record, last step first. 0 done, 1 some paths are still recorded
-  local p=$1 rec=$S/applied-$1.tsv line dest kind orig src rc t left=()
+deactivate() {  # deactivate <profile>: carry out plan_leave's lines. 0 done, 1 some paths are still recorded
+  local p=$1 rec=$S/applied-$1.tsv pl line op dest kind orig src rc t left=()
   [ -f "$rec" ] || return 0
+  pl=$(VIEW=(); CLEANED=(); plan_leave "$p")
   while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    IFS=$'\t' read -r dest kind orig src <<<"$line"
+    IFS=$'\t' read -r op dest kind orig src _ <<<"$line"
+    [ "$op" = restore ] || continue
     rc=0; restore_entry "$dest" "$kind" "$orig" "$src" || rc=$?
+    [ "$kind" != stash ] || [ "$rc" = 1 ] || prune_stash "$orig"
+    trace "$(printf 'restore\t%s\t%s\t%s\t%s\t%s' "$dest" "$kind" "$orig" "$src" "$OUTCOME")"
     case $rc in
       0) ;;
       2) DRIFT=1; log "kept ~/$dest as changed while $p was active (original: $orig)" ;;
-      *) left+=("$line") ;;
+      *) left+=("$(printf '%s\t%s\t%s\t%s' "$dest" "$kind" "$orig" "$src")") ;;
     esac
-  done < <(tac -- "$rec")
+  done <<<"$pl"
   if [ ${#left[@]} -gt 0 ]; then
     t=$(mktemp "$rec.XXXXXX") && printf '%s\n' "${left[@]}" | tac > "$t" && mv -f -- "$t" "$rec"
     warn "couldn't restore ${#left[@]} path(s) of $p; they stay recorded in $rec. Fix the cause, then run: dots repair"
     return 1
   fi
   rm -f -- "$rec"
-  find "$S/stash" -mindepth 1 -depth -type d -empty -delete 2>/dev/null || true
+  prune_stash
+}
+
+prune_stash() {  # prune_stash [<orig>]: remove the empty folders dots made in the stash (the ones on the way to
+  # <orig>, and empty stash folders of past switches). Never a folder inside a stashed original: empty folders are data.
+  local d
+  if [ -n "${1:-}" ]; then
+    d=${1%/*}
+    while [[ $d == "$S/stash/"?* ]]; do rmdir -- "$d" 2>/dev/null || break; d=${d%/*}; done
+  fi
+  find "$S/stash" -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || true
 }
 
 recover() {  # (locked) undo whatever an interrupted or failed run left: back to the base, the known-good state
@@ -349,7 +613,7 @@ recover() {  # (locked) undo whatever an interrupted or failed run left: back to
   unfinished || return 0
   log "recovering an unfinished switch ($(cat "$S/txn" 2>/dev/null || echo 'several records'))"
   for p in $(applied); do deactivate "$p" || rc=1; stop_apps "$p"; done
-  find "$S/stash" -mindepth 1 -depth -type d -empty -delete 2>/dev/null || true
+  prune_stash
   [ $rc -eq 0 ] || return 1
   rm -f -- "$S/txn"
   log "recovered: back on $BASE"
@@ -386,6 +650,9 @@ apply() {  # apply <profile> [checked]: from the current profile to <profile>, v
     stop_apps "$from"
   fi
   if [ "$to" != "$BASE" ]; then
+    if needs_first_use "$to" && ! first_use "$to"; then   # the home is on the base here, as it should be backed up
+      rm -f -- "$S/txn"; die "not switched to $to: couldn't back up its paths first (see above); you are on $BASE"
+    fi
     put "$S/txn" "enter $to" || die "can't write $S/txn"
     if ! activate "$to"; then
       warn "switching to $to failed; putting everything back"
@@ -396,6 +663,191 @@ apply() {  # apply <profile> [checked]: from the current profile to <profile>, v
   rm -f -- "$S/txn"
   log "switched $from -> $to"
   put "$S/just-switched" "$to"; put "$S/switched-at" "$(date +%s)"
+}
+
+# --- your setup: manifests and backups --------------------------------------------------------------------------
+# A manifest lists every path the installed profiles can take over, plus the folders on the way to them, one line
+# per path (and per file inside a real folder): path, type, mode, link target, sha256, as snap() in
+# tests/dots-safety.test.sh. A backup is a tar (xattrs kept, links stored as links) of some of those paths.
+all_dests() {  # every path any installed profile can take over (only valid ones)
+  local f p dest src
+  for f in "$PROFILES"/*; do
+    p=${f##*/}; pname_ok "$p" && [ -f "$f" ] || continue
+    while IFS=$'\t' read -r dest src; do [ -n "$(dest_problem "$dest")" ] || echo "$dest"; done < <(entries "$f")
+  done | LC_ALL=C sort -u
+}
+mtree() {  # mtree <rel> [-maxdepth 0]: manifest lines for ~/<rel> (and what is inside, links not followed)
+  local line p y
+  (cd "$H" && find "$1" ${2:+-maxdepth 0} -printf '%p\t%y\t%m\t%l\n') | while IFS= read -r line; do
+    p=${line%%$'\t'*}; y=${line#*$'\t'}; y=${y%%$'\t'*}
+    h=-; if [ "$y" = f ]; then h=$(sha256sum < "$H/$p" 2>/dev/null | cut -d' ' -f1); [ -n "$h" ] || h=unreadable; fi
+    printf '%s\t%s\n' "$line" "$h"
+  done
+}
+manifest_of() {  # manifest_of <rel>: the folders on the way to ~/<rel>, then <rel> itself and everything in it
+  local rest=$1 a=""
+  while [[ $rest == */* ]]; do
+    a=${a:+$a/}${rest%%/*}; rest=${rest#*/}
+    if ! exists "$H/$a"; then printf '%s\t-\t-\t-\t-\n' "$a"; return 0; fi
+    mtree "$a" 0
+    { [ -L "$H/$a" ] || [ ! -d "$H/$a" ]; } && return 0     # a link or a file on the way: nothing below to record
+  done
+  if exists "$H/$1"; then mtree "$1"; else printf '%s\t-\t-\t-\t-\n' "$1"; fi
+}
+manifest_now() { local d; while IFS= read -r d; do [ -n "$d" ] && manifest_of "$d"; done | LC_ALL=C sort -u; }
+
+snapshot() {  # snapshot <label> <root>...: a manifest of every profile path + a tar of the <root>s; prints its name
+  local label=$1 d e stem n=1 out rc=0 roots=() keep=()
+  shift
+  mkdir -p "$S/backups" && chmod 700 "$S/backups" || { warn "can't create $S/backups"; return 1; }
+  d=$(date +%Y%m%d-%H%M%S); stem=$S/backups/$d-$label
+  while exists "$stem.tar" || exists "$stem.manifest"; do n=$((n + 1)); stem=$S/backups/$d.$n-$label; done
+  for d in "$@"; do
+    for e in "$@"; do [ "$e" != "$d" ] && under "$d" "$e" && continue 2; done   # inside another root: tarred with it
+    target "$d" >/dev/null 2>&1 || continue                                       # through a link: not ours to keep
+    keep+=("$d"); exists "$H/$d" && roots+=("$d")
+  done
+  ( umask 077
+    { echo "# dots manifest: your setup as it was (dots verify compares the home with it)"
+      printf '# label=%s base=%s date=%s\n' "$label" "$BASE" "$(date '+%F %T')"
+      all_dests | sed 's/^/#root\t/'
+      for d in "${keep[@]}"; do if exists "$H/$d"; then printf '#backup\t%s\tpresent\n' "$d"; else printf '#backup\t%s\tabsent\n' "$d"; fi; done
+      all_dests | manifest_now
+    } > "$stem.manifest.tmp" && mv -f -- "$stem.manifest.tmp" "$stem.manifest"
+  ) || { rm -f -- "$stem.manifest.tmp"; warn "couldn't write the manifest $stem.manifest"; return 1; }
+  if [ ${#roots[@]} -eq 0 ]; then
+    out=$( (umask 077; tar -cf "$stem.tar.tmp" -T /dev/null) 2>&1) || rc=$?
+  else
+    out=$( (umask 077; printf '%s\0' "${roots[@]}" | tar --xattrs --null -C "$H" -cpf "$stem.tar.tmp" -T -) 2>&1) || rc=$?
+  fi
+  if [ "$rc" -ge 2 ]; then
+    rm -f -- "$stem.tar.tmp" "$stem.manifest"; echo "$out" | tail -5 >&2; warn "the backup failed"; return 1
+  fi
+  [ "$rc" -eq 0 ] || warn "some files changed while they were backed up: $out"
+  mv -f -- "$stem.tar.tmp" "$stem.tar" || return 1
+  put "$S/backups/latest" "${stem##*/}"
+  log "backup $label: $stem.tar (${#roots[@]} paths)"
+  echo "$stem"
+}
+needs_first_use() { ! compgen -G "$S/backups/*-first-$1.tar" >/dev/null; }
+first_use() {  # first_use <profile>: before its first switch, back up the paths it takes over
+  local st ds=()
+  warn "first switch to $(title "$1"): backing up the paths it takes over"
+  mapfile -t ds < <(entries "$(pfile "$1")" | cut -f1)
+  st=$(snapshot "first-$1" "${ds[@]}") || return 1
+  warn "backup: $(tl "$st.tar")"
+}
+latest_manifest() {
+  local l; l=$(cat "$S/backups/latest" 2>/dev/null || true)
+  if [ -n "$l" ] && [ -f "$S/backups/$l.manifest" ]; then echo "$S/backups/$l.manifest"; return; fi
+  l=$(ls -1 "$S"/backups/*.manifest 2>/dev/null | LC_ALL=C sort | tail -1)
+  [ -n "$l" ] && echo "$l"
+}
+compare_manifest() {  # compare_manifest <old> <new>: one line per difference, sorted (nothing when they match)
+  awk -F'\t' '
+    function what(t) { return t == "f" ? "a file" : t == "d" ? "a folder" : t == "l" ? "a link" : t == "-" ? "nothing" : "a special file" }
+    /^#/ { next }
+    FNR == NR { old[$1] = $2 "\t" $3 "\t" $4 "\t" $5; all[$1] = 1; next }
+    { new[$1] = $2 "\t" $3 "\t" $4 "\t" $5; all[$1] = 1 }
+    END {
+      for (p in all) {
+        if (!(p in old)) { split(new[p], b, "\t"); if (b[1] != "-") print "~/" p ": new (" what(b[1]) ")"; continue }
+        if (!(p in new)) { split(old[p], a, "\t"); if (a[1] != "-") print "~/" p ": gone (was " what(a[1]) ")"; continue }
+        if (old[p] == new[p]) continue
+        split(old[p], a, "\t"); split(new[p], b, "\t")
+        if (a[1] != b[1]) print "~/" p ": now " what(b[1]) " (was " what(a[1]) ")"
+        else if (a[1] == "l" && a[3] != b[3]) print "~/" p ": link now to " b[3] " (was " a[3] ")"
+        else {
+          if (a[2] != b[2]) print "~/" p ": mode now " b[2] " (was " a[2] ")"
+          if (a[4] != b[4]) print "~/" p ": content changed"
+        }
+      }
+    }' "$1" "$2" | LC_ALL=C sort
+}
+
+ask() {  # ask <question>: yes only from a person at a terminal
+  local ans
+  [ -t 0 ] || return 1
+  read -r -p "$1 [y/N] " ans || return 1
+  [[ $ans == [yY] || $ans == [yY][eE][sS] ]]
+}
+
+restore_backup() {  # restore_backup <file> <yes>
+  local file=$1 yes=$2 m d st aside n=0 out lines=() present=()
+  [ -f "$file" ] || file=$S/backups/${1##*/}
+  [ -f "$file" ] && [[ $file == *.tar ]] || die "no backup '$1' (they are in $(tl "$S/backups"))"
+  m=${file%.tar}.manifest
+  [ -f "$m" ] || die "$m is missing: can't tell which paths the backup holds"
+  mapfile -t lines < <(sed -n 's/^#backup\t//p' "$m")
+  [ ${#lines[@]} -gt 0 ] || die "the backup holds no paths"
+  for d in "${lines[@]}"; do [ -z "$(dest_problem "${d%%$'\t'*}")" ] || die "the manifest names '${d%%$'\t'*}', which dots would never back up"; done
+  [ -z "$(applied)" ] && ! unfinished || die "you are on $(current), not $(title "$BASE"); switch back first (dots switch $BASE), then restore"
+  echo "This puts these paths back as they are in $(tl "$file"):"
+  for d in "${lines[@]}"; do
+    st=${d#*$'\t'}; d=${d%%$'\t'*}
+    if exists "$H/$d"; then now="what is there now ($(disk_st "$H/$d" | sed 's/\t/ to /')) moves to the stash"; else now="nothing there now"; fi
+    if [ "$st" = present ]; then echo "  ~/$d: the backup's copy; $now"
+    elif exists "$H/$d"; then echo "  ~/$d: wasn't there at the time; $now"; fi
+  done
+  if [ -z "$yes" ]; then                       # only an explicit --yes: DOTS_YES is for switches from key binds
+    [ -t 0 ] || die "not restoring without a terminal to ask at; add --yes to do it anyway"
+    ask "Restore?" || { echo "nothing restored"; exit 1; }
+  fi
+  lock
+  recover || die "an earlier switch couldn't be undone (dots repair)"
+  [ -z "$(applied)" ] || die "you are on $(current) now; switch back first"
+  mkdir -p "$S/stash" && aside=$(mktemp -d "$S/stash/$(date +%Y%m%d-%H%M%S)-restore.XXXXXX") || die "can't create a stash folder"
+  for d in "${lines[@]}"; do
+    st=${d#*$'\t'}; d=${d%%$'\t'*}
+    target "$d" >/dev/null || die "not restoring ~/$d through a symlinked folder; what was moved so far is in $aside"
+    if exists "$H/$d"; then
+      mkdir -p -- "$aside/${d%/*}" && mv -T -- "$H/$d" "$aside/$d" || die "couldn't move ~/$d aside; what was moved so far is in $aside"
+      n=$((n + 1))
+    fi
+    [ "$st" = present ] && present+=("$d")
+  done
+  if [ ${#present[@]} -gt 0 ]; then
+    out=$(printf '%s\0' "${present[@]}" | tar --xattrs --null -C "$H" -xpf "$file" -T - 2>&1) \
+      || { echo "$out" | tail -5 >&2; die "extracting $file failed; what was there before is in $aside"; }
+  fi
+  log "restored ${#present[@]} paths from $file (what was there: $aside)"
+  [ "$n" -gt 0 ] || rmdir -- "$aside"            # nothing was moved aside (never touch what was: empty folders count)
+  echo "restored ${#present[@]} path(s) from $(tl "$file")"
+  [ "$n" -eq 0 ] || echo "what was there before ($n path(s)) is in $(tl "$aside")"
+  out=$(compare_manifest \
+    <(awk -F'\t' 'NR == FNR { r[$1] = 1; next } /^#/ { next } { for (x in r) if ($1 == x || index($1, x "/") == 1) { print; next } }' \
+        <(printf '%s\n' "${lines[@]}" | cut -f1) "$m") \
+    <(printf '%s\n' "${lines[@]}" | cut -f1 | while IFS= read -r d; do mtree_or_absent "$d"; done | LC_ALL=C sort -u))
+  if [ -z "$out" ]; then echo "they match the backup's manifest exactly"; else echo "$out"; warn "some paths differ from the manifest (above)"; exit 1; fi
+}
+mtree_or_absent() { if exists "$H/$1"; then mtree "$1"; else printf '%s\t-\t-\t-\t-\n' "$1"; fi; }
+
+init() {  # init [--base <name>]
+  local b="" st c ds=()
+  while [ $# -gt 0 ]; do
+    case $1 in --base) [ $# -ge 2 ] || die "usage: dots init [--base <name>]"; b=$2; shift 2 ;; *) die "unknown option $1" ;; esac
+  done
+  for c in tar sha256sum flock find; do command -v "$c" >/dev/null || die "dots needs $c"; done
+  under "$(realpath -m -- "$CONFD")" "$(realpath -m -- "$Y")" && die "$CONFD leads into $Y; not writing the config there"
+  lock
+  recover || die "an earlier switch couldn't be undone (dots repair)"
+  [ -z "$(applied)" ] || die "you are on $(current): dots init records your own setup, so switch back first (dots switch $BASE)"
+  if [ -n "$b" ] || [ ! -f "$CONFD/config" ]; then
+    b=${b:-$BASE}
+    pname_ok "$b" || die "'$b' is not a profile name"
+    if [ -f "$PROFILES/$b" ] && [ -n "$(entries "$PROFILES/$b")" ]; then die "$b owns paths, so it can't be the base (your own setup)"; fi
+    mkdir -p "$CONFD" || die "can't create $CONFD"
+    put "$CONFD/config" "$(printf '# dots settings (written by dots init)\n# base: the name of your own setup, what switching back and recovery return to\nbase=%s' "$b")" \
+      || die "can't write $CONFD/config"
+    BASE=$b
+    echo "config: $(tl "$CONFD/config") (base=$b)"
+  fi
+  mkdir -p "$S/stash" "$S/backups" && chmod 700 "$S/backups" || die "can't create the state folders in $S"
+  mapfile -t ds < <(all_dests)
+  st=$(snapshot init "${ds[@]}") || die "the first backup failed"
+  echo "manifest: $(tl "$st.manifest") ($(grep -vc '^#' "$st.manifest") lines)"
+  echo "backup:   $(tl "$st.tar") ($(du -k -- "$st.tar" | cut -f1) KB)"
+  echo "your setup ($(title "$BASE")) is recorded; dots verify compares the home with it"
 }
 
 # --- the session ------------------------------------------------------------------------------------------------
@@ -419,7 +871,7 @@ splash() {  # splash in|out [profile]
   command -v qs >/dev/null || return 0
   [ "$mode" = out ] && fly_away
   DOTS_MODE=$mode DOTS_TITLE=$(title "$p") DOTS_READY=$(key "$f" ready) DOTS_PROFILE=$p DOTS_BASE=$BASE \
-    DOTS_BASE_TITLE=$(title "$BASE") DOTS_BIN=$Y/bin/dots \
+    DOTS_BASE_TITLE=$(title "$BASE") DOTS_BIN=$Y/bin/dots DOTS_YES=1 \
     setsid -f qs -p "$Y/shell/switcher/shell.qml" >/dev/null 2>&1 9>&- &
 }
 
@@ -442,16 +894,20 @@ say() {  # say <message>: stderr, plus a notification when run from a key bind
 cmd=${1:-status}; shift || true
 case $cmd in -h|--help|help) awk 'NR > 1 && /^# A profile/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"; exit 0 ;; esac
 home_ok
+load_config
 mkdir -p "$S" 2>/dev/null || true
 case $cmd in
   list)
+    if [ ! -f "$PROFILES/$BASE" ]; then
+      [ "$BASE" = "$(current)" ] && m='*' || m=' '; printf '%s %-12s %s\n' "$m" "$BASE" "$(title "$BASE")"
+    fi
     for f in "$PROFILES"/*; do
-      p=${f##*/}; pname_ok "$p" || continue
+      p=${f##*/}; pname_ok "$p" && [ -f "$f" ] || continue
       [ "$p" = "$(current)" ] && m='*' || m=' '
       printf '%s %-12s %s\n' "$m" "$p" "$(title "$p")"
     done ;;
   status)
-    if [ "${1:-}" = --name ]; then current; exit 0; fi
+    case ${1:-} in --name) current; exit 0 ;; --base) echo "$BASE"; exit 0 ;; esac
     p=$(current); echo "profile: $p ($(title "$p"))"
     for a in $(applied); do
       while IFS=$'\t' read -r dest kind _ src; do [ "$kind" = mkdir ] || echo "  ~/$dest -> $src"; done < "$S/applied-$a.tsv"
@@ -459,14 +915,34 @@ case $cmd in
     if unfinished; then
       echo "UNFINISHED switch ($(cat "$S/txn" 2>/dev/null || echo "records for: $(applied | tr '\n' ' ')")): the next dots run puts everything back to $BASE; to do it now: dots repair"
     fi
+    [ -f "$CONFD/config" ] || echo "setup: not done yet (dots init records your setup: a manifest and a backup)"
     in_loop && echo "session loop: yes" || echo "session loop: no (dots switch needs --relogin)" ;;
   switch)
-    [ $# -ge 1 ] || die "usage: dots switch <profile> [--now|--relogin]"
-    to=$1; mode=${2:-}
+    [ $# -ge 1 ] || die "usage: dots switch <profile> [--now|--relogin] [--dry-run] [--yes]"
+    to=$1; shift; mode="" dry="" yes=""
+    for a in "$@"; do
+      case $a in
+        --now|--relogin) [ -z "$mode" ] || die "--now and --relogin don't go together"; mode=$a ;;
+        --dry-run) dry=1 ;;
+        --yes|-y) yes=1 ;;
+        *) die "unknown option $a" ;;
+      esac
+    done
     pfile "$to" >/dev/null
-    if [ "$to" = "$(current)" ] && ! unfinished; then echo "already on $to"; exit 0; fi
+    same=""; [ "$to" = "$(current)" ] && ! unfinished && same=1
+    if [ -z "$mode" ] && [ -z "$same" ] && ! in_loop; then  # never log out on our own: that is how a broken login screen became a lockout
+      [ -n "$dry" ] && { echo "won't switch: this session wasn't started by the session loop (use --relogin or --now)"; exit 1; }
+      say "can't switch to $(title "$to") from this session: it wasn't started by the login screen's session loop. Log out and back in once, or run: dots switch $to --relogin"
+      exit 1
+    fi
+    if [ -n "$dry" ]; then DRY=1; show_plan "$to" ""; exit; fi
+    if [ -n "$same" ]; then echo "already on $to"; exit 0; fi
     if ! err=$(preflight "$to" 2>&1); then   # refused: nothing changed. Say why, also when run from a key bind
       echo "$err" >&2; say "not switching to $(title "$to"): $(tail -1 <<<"$err" | sed 's/^dots: //')"; exit 1
+    fi
+    if [ -z "$yes" ] && ! yes_given && [ -t 0 ]; then   # a person at a terminal (key binds and the loop never are)
+      show_plan "$to" "" checked || exit 1
+      ask "Switch?" || { echo "not switched"; exit 1; }
     fi
     case $mode in
       --now)
@@ -476,19 +952,35 @@ case $cmd in
       --relogin)
         apply "$to" checked; splash out "$to"; sleep 1; exit_hyprland ;;
       "")
-        if ! in_loop; then  # never log out on our own: that is how a broken login screen became a lockout
-          say "can't switch to $(title "$to") from this session: it wasn't started by the login screen's session loop. Log out and back in once, or run: dots switch $to --relogin"
-          exit 1
-        fi
         lock; put "$S/pending" "$to" || die "can't write $S/pending"; unlock
         splash out "$to"; sleep "${DOTS_SPLASH_WAIT:-0.8}"
         exit_hyprland ;;
-      *) die "unknown option $mode" ;;
     esac
     [ -z "$DRIFT" ] || exit 3 ;;
+  plan)
+    [ $# -ge 1 ] || die "usage: dots plan <profile> [--raw]"
+    pfile "$1" >/dev/null
+    DRY=1; show_plan "$1" "$([ "${2:-}" = --raw ] && echo 1)"; exit ;;
   check)
     [ $# -ge 1 ] || die "usage: dots check <profile>"
     preflight "$1"; echo "$1: ready to switch" ;;
+  init) init "$@" ;;
+  verify)
+    m=$(latest_manifest) || true
+    [ -n "$m" ] || { echo "dots: no manifest yet; run: dots init" >&2; exit 2; }
+    if [ -n "$(applied)" ] || unfinished; then
+      echo "dots: verify compares your setup ($(title "$BASE")), but you are on $(current); switch back first: dots switch $BASE" >&2; exit 2
+    fi
+    out=$(compare_manifest "$m" <(sed -n 's/^#root\t//p' "$m" | manifest_now))
+    if [ -z "$out" ]; then echo "your setup matches the manifest $(tl "$m")"; exit 0; fi
+    echo "$out"
+    echo "$(wc -l <<<"$out") difference(s) from the manifest $(tl "$m") (your own edits show up here too)"
+    exit 1 ;;
+  restore-backup)
+    [ $# -ge 1 ] || die "usage: dots restore-backup <file> [--yes]"
+    f=$1; shift; yes=""
+    for a in "$@"; do case $a in --yes|-y) yes=1 ;; *) die "unknown option $a" ;; esac; done
+    restore_backup "$f" "$yes" ;;
   repair)
     lock
     if unfinished; then
