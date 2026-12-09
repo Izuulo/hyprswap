@@ -172,6 +172,15 @@ apply() {  # apply <profile>: from the current profile to <profile>, via the bas
   date +%s > "$S/switched-at"
 }
 
+fly_away() {  # every monitor slides to its own empty workspace, so the windows fly off before the overlay
+  [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && [ -z "${DOTS_NO_EXIT:-}" ] || return 0
+  local m
+  for m in $(hyprctl monitors -j 2>/dev/null | jq -r '.[].name'); do
+    hyprctl dispatch "hl.dsp.focus({ monitor = \"$m\" })" >/dev/null
+    hyprctl dispatch "hl.dsp.focus({ workspace = \"name:dots-$m\" })" >/dev/null
+  done
+}
+
 splash() {  # splash in|out [profile]
   local mode=$1 p=${2:-$(current)} f
   [ -n "${DOTS_NO_SPLASH:-}" ] && return 0
@@ -181,6 +190,7 @@ splash() {  # splash in|out [profile]
   fi
   f=$(pfile "$p")
   command -v qs >/dev/null || return 0
+  [ "$mode" = out ] && fly_away
   DOTS_MODE=$mode DOTS_TITLE=$(title "$p") DOTS_READY=$(key "$f" ready) DOTS_PROFILE=$p DOTS_BASE=$BASE \
     DOTS_BASE_TITLE=$(title "$BASE") DOTS_BIN=$Y/bin/dots \
     setsid -f qs -p "$Y/shell/switcher/shell.qml" >/dev/null 2>&1 &

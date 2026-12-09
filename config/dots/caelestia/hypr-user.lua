@@ -43,3 +43,6 @@ dofile(yhypr .. "/binds-shared.lua")({ scripts = yhypr .. "/scripts/" })
 
 -- ## Session
 hl.bind("SUPER + CTRL + ALT + Y", hl.dsp.exec_cmd(dots .. " switch yomichi"))   -- back to the yomichi desktop (dots)
+
+-- dots switch overlay: kitty-like glass over the wallpaper, faded in and out by Hyprland (as in yomichi)
+hl.layer_rule({ match = { namespace = "dots-switch" }, blur = true, animation = "fade" })

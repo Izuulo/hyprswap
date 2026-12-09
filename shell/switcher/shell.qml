@@ -4,13 +4,12 @@
 //                  (the new shell's bar), then runs `dots confirm`, fades out and quits. This is the switch's
 //                  watchdog: if nothing matches within DOTS_READY_TIMEOUT ms (20 s) and DOTS_PROFILE isn't
 //                  DOTS_BASE, it says so and goes back to the base profile after 10 s (Esc stays)
-// DOTS_TITLE = the profile's display name. Looks: the wallpaper faded to grey,
-// "Switching to <name>" bottom left in Spotlight's font.
+// DOTS_TITLE = the profile's display name. Looks: the windows fly off (dots fly_away), the live
+// wallpaper shows under kitty's tint, "Switching to <name>" bottom left in Spotlight's font.
 // Preview: DOTS_MODE=out DOTS_TITLE=Test DOTS_PREVIEW_MS=3000 qs -p shell/switcher/shell.qml
 //   failure screen: DOTS_MODE=in DOTS_TITLE=Test DOTS_PROFILE=test DOTS_READY=nomatch DOTS_READY_TIMEOUT=1000
 //                   DOTS_PREVIEW_MS=8000 qs -p shell/switcher/shell.qml   (a preview never switches)
 import QtQuick
-import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -30,13 +29,10 @@ ShellRoot {
     property bool failed: false      // the new profile's shell never showed up
     property int countdown: 10
     readonly property string home: Quickshell.env("HOME")
-    readonly property string wallpaper: "file://" + home + "/.cache/hypr-wallpaper-current"
 
-    // covered: 1 = screens hidden behind the overlay. "in" starts covered, "out" fades to it.
-    property real cover: mode === "in" ? 1 : 0
+    // Hyprland fades the layer in and out, blur included (layer rule "dots-switch", animation fade), so the
+    // overlay is drawn at full strength and leaving just quits.
     property bool leaving: false
-    Behavior on cover { NumberAnimation { duration: root.leaving ? 650 : 420; easing.type: Easing.OutCubic } }
-    Component.onCompleted: if (mode === "out") cover = 1
 
     // Spotlight's text font (Settings > Appearance > Fonts), so this reads like Spotlight.
     property string font: "JetBrainsMono Nerd Font"
@@ -47,13 +43,27 @@ ShellRoot {
         onLoaded: { try { const f = JSON.parse(text()).appearance.font; if (f) root.font = f } catch (e) {} }
     }
 
+    // kitty's background colour and opacity (~/.config/kitty: matugen-colors.conf, kitty.conf)
+    property color tint: "#131313"
+    property real tintOpacity: 0.82
+    FileView {
+        path: root.home + "/.config/kitty/matugen-colors.conf"
+        blockLoading: true
+        printErrors: false
+        onLoaded: { const m = text().match(/^background\s+(#[0-9a-fA-F]{6})/m); if (m) root.tint = m[1] }
+    }
+    FileView {
+        path: root.home + "/.config/kitty/kitty.conf"
+        blockLoading: true
+        printErrors: false
+        onLoaded: { const m = text().match(/^background_opacity\s+([0-9.]+)/m); if (m) root.tintOpacity = parseFloat(m[1]) }
+    }
+
     function leave() {
         if (leaving) return
         leaving = true
-        cover = 0
-        quitTimer.start()
+        Qt.quit()
     }
-    Timer { id: quitTimer; interval: 750; onTriggered: Qt.quit() }
     Timer { running: root.previewMs > 0; interval: root.previewMs; onTriggered: root.leave() }
 
     function confirm() { if (previewMs === 0) Quickshell.execDetached([dots, "confirm"]) }
@@ -124,29 +134,14 @@ ShellRoot {
 
             Item {
                 anchors.fill: parent
-                opacity: root.cover
                 focus: true
                 Keys.onPressed: event => {
                     if (root.failed && event.key === Qt.Key_Escape) { root.stay(); event.accepted = true }
                 }
 
-                Rectangle { anchors.fill: parent; color: "#2a2a2a" }   // until the wallpaper loads
-                Image {
-                    id: wall
-                    anchors.fill: parent
-                    source: root.wallpaper
-                    fillMode: Image.PreserveAspectCrop
-                    asynchronous: false
-                    cache: false
-                    visible: false
-                }
-                MultiEffect {   // the wallpaper in grey, a little darker so the text reads
-                    anchors.fill: parent
-                    source: wall
-                    visible: wall.status === Image.Ready
-                    saturation: -1.0
-                    brightness: -0.18
-                }
+                // kitty's tint over the live wallpaper (image or video): the windows have flown off (dots fly_away),
+                // and Hyprland blurs this layer like a kitty window (layer rule "dots-switch").
+                Rectangle { anchors.fill: parent; color: root.tint; opacity: root.tintOpacity }
 
                 Column {
                     anchors { left: parent.left; bottom: parent.bottom; leftMargin: 56; bottomMargin: 48 }
