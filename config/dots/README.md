@@ -28,12 +28,34 @@ How it works:
   `dots secrets --fix` hands the name back (it stops the other owner and starts ksecretd directly; the wallet is
   then locked until the next app asks for your password). `config/dots/caelestia/check-execs.sh` loads Caelestia's
   Hyprland config with a fake `hl` and refuses if it would start gnome-keyring or polkit-gnome.
-- Caelestia needs upstream `quickshell-git`; the `noctalia-qs` build can't load its shell
-  (`config/dots/caelestia/check-shell.sh` checks this headlessly).
+- Caelestia's shell needs upstream Quickshell, which the system `qs` (`noctalia-qs`, needed by skwd-wall and every
+  yomichi shell) is not. `dots install caelestia` builds upstream at a pinned revision into
+  `~/.local/opt/quickshell-upstream` (no root; CLI11 and the Vulkan headers go into the same prefix; it prints a
+  `pacman` line if build packages are missing). It rebuilds when the system Qt version changes, or with
+  `dots install caelestia --rebuild-qs`. Only Caelestia's Hyprland has `caelestia/bin/qs` first on its PATH: that
+  wrapper sends `qs -c caelestia …` to the upstream build and everything else to `/usr/bin/qs`, so Spotlight and the
+  others keep talking to their own daemons. `caelestia/check-shell.sh` loads the shell headlessly through it.
+- Keybinds: `config/hypr/binds-shared.lua` holds the keys every profile shares (apps, Spotlight, windows,
+  workspaces, screenshots, media). yomichi's `hyprland.lua` and Caelestia's `hypr-user.lua` both load it; each of its
+  binds replaces the profile's own bind on the same keys, and Caelestia's features that lived there move to other keys
+  in `caelestia/hypr-vars.lua` (launcher Super+Shift+Space, sidebar Super+Alt+N, Ctrl+Print, Super+Ctrl+Shift+S,
+  Super+Ctrl+V, and Ctrl+Super+S/M/D/Escape for its launching special workspaces). Spotlight's guide reads the shared file too.
 
 Testing without risking the login: `tests/dots-safe.sh` runs the greeter command the way greetd does, the
 session loop with a fake Hyprland, and `dots check` for every profile. Nothing it does touches the desktop.
+`tests/dots-safe.sh --nested` adds the nested tier: `tests/dots-nested.sh <profile>` starts the profile's whole
+Hyprland as a window on workspace 5 (no focus), with a throwaway `$HOME` holding the profile's links, its own
+`XDG_RUNTIME_DIR` and session bus, stub `pkill`/`systemctl`, and a deny-list for startup commands that reach outside
+(keyrings, polkit, hypridle, wallpaper hooks, ...). It gives the nested instance headless monitors named like the real
+ones, and checks:
+  - the config loads
+  - the monitor rules apply
+  - the profile's `ready=` layer shows up
+  - every script a bind runs exists
+  - no key is bound twice
+
+  `--shot` keeps screenshots, `--exec CMD` runs a command against the nested instance (for reproducing bugs).
 - `caelestia/` holds our additions loaded by Caelestia's own hooks (`~/.config/caelestia/hypr-user.lua` and
-  `hypr-vars.lua`): monitors, the same apps as yomichi, the overlay, the key to come back.
+  `hypr-vars.lua`): monitors, the same apps as yomichi, the shared keybinds, Spotlight, the overlay, the key to come back.
 
 The overlay is `shell/switcher/shell.qml`. Tests: `tests/dots.test.sh`.

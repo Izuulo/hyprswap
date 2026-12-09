@@ -22,3 +22,7 @@ stop=polkit-gnome-authentication-agent-1
 .config/starship.toml          $DOTS_HOME/caelestia/starship.toml
 .config/caelestia/hypr-user.lua $YOMICHI/config/dots/caelestia/hypr-user.lua
 .config/caelestia/hypr-vars.lua $YOMICHI/config/dots/caelestia/hypr-vars.lua
+# qs for Caelestia's shell (upstream Quickshell from a private prefix; hypr-user.lua puts it on PATH)
+.config/caelestia/bin          $YOMICHI/config/dots/caelestia/bin
+# yomichi's hypr folder, for the shared keybinds (binds-shared.lua) and the scripts they run
+.config/caelestia/yomichi-hypr $YOMICHI/config/hypr
