@@ -1,4 +1,4 @@
-# Caelestia (github.com/caelestia-dots): its Hyprland config, fish, foot, btop, fastfetch and starship,
+# Caelestia (github.com/caelestia-dots): its Hyprland config, fish, foot, btop and starship (fastfetch stays yomichi's),
 # from the clones in ~/.local/share/dots (dots install caelestia). Caelestia's shell QML and our own tweaks
 # (look, monitors, apps, the way back) live in Izuulo/caelestia, cloned to external/caelestia by dots install; the
 # tweaks load through Caelestia's hypr-user.lua / hypr-vars.lua hooks.
@@ -19,13 +19,15 @@ stop=polkit-gnome-authentication-agent-1
 .config/fish                   $DOTS_HOME/caelestia/fish
 .config/foot                   $DOTS_HOME/caelestia/foot
 .config/btop                   $DOTS_HOME/caelestia/btop
-.config/fastfetch              $DOTS_HOME/caelestia/fastfetch
 .config/starship.toml          $DOTS_HOME/caelestia/starship.toml
 .config/caelestia/hypr-user.lua $YOMICHI/external/caelestia/hypr/hypr-user.lua
 .config/caelestia/hypr-vars.lua $YOMICHI/external/caelestia/hypr/hypr-vars.lua
 .config/caelestia/hypr-local.lua $YOMICHI/external/caelestia/hypr/local.lua
 # qs for Caelestia's shell (upstream Quickshell from a private prefix; hypr-user.lua puts it on PATH)
 .config/caelestia/bin          $YOMICHI/external/caelestia/bin
+.config/caelestia/kitty.conf   $YOMICHI/external/caelestia/kitty/caelestia.conf
+.config/caelestia/user-config.fish $YOMICHI/external/caelestia/fish/user-config.fish
+.config/caelestia/shell.json   $YOMICHI/external/caelestia/config/shell.json
 # Caelestia's shell from our repo (qs finds ~/.config/quickshell/caelestia before /etc/xdg/quickshell/caelestia)
 .config/quickshell/caelestia   $YOMICHI/external/caelestia/shell
 # yomichi's hypr folder, for the shared keybinds (binds-shared.lua) and the scripts they run
