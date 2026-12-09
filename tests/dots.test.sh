@@ -13,7 +13,7 @@ setup() {
   rm -rf "$T/home" "$T/src" "$T/profiles" "$T/runs" "$T/hypr-seen"
   mkdir -p "$T/home/.config/real-fish" "$T/src/hypr" "$T/src/fish" "$T/src/foot" "$T/profiles" "$T/repo/hypr"
   export HOME=$T/home XDG_STATE_HOME=$T/home/.local/state DOTS_PROFILES=$T/profiles DOTS_HOME=$T/src
-  export DOTS_NO_SPLASH=1 DOTS_NO_EXIT=1 DOTS_NO_NOTIFY=1
+  export DOTS_NO_SPLASH=1 DOTS_NO_EXIT=1 DOTS_NO_NOTIFY=1 DOTS_SECRETS_OWNER=ksecretd
   ln -s "$T/repo/hypr" "$HOME/.config/hypr"              # like install.sh: a link into the repo
   mv "$HOME/.config/real-fish" "$HOME/.config/fish"      # a real directory
   echo mine > "$HOME/.config/fish/config.fish"
@@ -96,6 +96,16 @@ kill $app 2>/dev/null
 dots switch other --now >/dev/null 2>&1
 dots confirm
 check '[ ! -e "$(S)/just-switched" ] && [ ! -e "$(S)/switched-at" ]' "confirm clears the switch markers"
+
+# --- saved logins must stay with KWallet: no switch while another daemon (or nobody) serves them ---
+setup
+DOTS_SECRETS_OWNER=gnome-keyring-d dots switch other --now >/dev/null 2>&1; rc=$?
+check '[ $rc -ne 0 ] && [ "$(readlink "$HOME/.config/hypr")" = "$T/repo/hypr" ]' "switch refused while gnome-keyring serves secrets"
+DOTS_SECRETS_OWNER= dots switch other --now >/dev/null 2>&1; rc=$?
+check '[ $rc -ne 0 ]' "switch refused while nobody answers for secrets"
+DOTS_SECRETS_OWNER= dots secrets >/dev/null 2>&1; rc=$?
+check '[ $rc -ne 0 ]' "dots secrets reports a missing owner"
+check 'dots secrets >/dev/null 2>&1' "dots secrets passes with ksecretd"
 
 # --- refusals change nothing ---
 setup

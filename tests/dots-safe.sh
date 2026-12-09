@@ -19,6 +19,8 @@ if diff -q <(sed "s/@GREETER_USER@/$(id -un)/" "$Y/shell/greeter/shell.qml") /va
 else
   echo "OUT OF SYNC: run shell/greeter/sync.sh"; rc=1
 fi
+step "saved logins served by KWallet (dots secrets)"
+"$Y/bin/dots" secrets || rc=1
 for f in "$Y"/config/dots/profiles/*; do
   case $f in *.install) continue ;; esac
   p=${f##*/}; [ "$p" = yomichi ] && continue
