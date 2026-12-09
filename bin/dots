@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # dots: switch the whole desktop between profiles (yomichi, caelestia, ...).
 #   dots list                         profiles, * = current
-#   dots status [--name]              current profile and what it has linked
+#   dots status [--name]              current profile, what it has linked, and any unfinished switch
 #   dots switch <profile>             "Switching to ..." overlay, then Hyprland restarts with that profile
 #                                     (needs the yomichi-session loop, which the greeter starts; refused without it)
 #   dots switch <profile> --relogin   apply now and log out; log back in to land in it
 #   dots switch <profile> --now       only relink the configs and reload Hyprland, no overlay, no restart
 #                                     (for repairs: the old profile's apps keep running)
 #   dots check <profile>              run the checks a switch runs first, change nothing
+#   dots repair                       finish undoing a switch that was interrupted or failed half way (back to yomichi)
 #   dots confirm                      the new profile came up: stop treating the switch as tentative
 #   dots secrets [--fix]              who serves saved logins (must be KWallet's ksecretd); --fix hands it back
 #   dots install <profile> [args]     fetch what a profile needs (runs profiles/<name>.install [args];
@@ -17,22 +18,45 @@
 #
 # A profile is a file in config/dots/profiles/: key=value lines (name, requires, ready, check, stop) and
 # "<path under $HOME>  <source>" lines. yomichi owns no paths: it is whatever install.sh linked.
-# Switching records each path's original state and puts it back exactly when you leave; nothing is deleted.
+# Paths must be under ~/.config/ or ~/.local/share/, must not overlap each other, dots' state, the repo or
+# $DOTS_HOME, and are never written through a symlinked folder; sources must be inside the repo or $DOTS_HOME.
+#
+# How a switch stays undoable: each change to a path is first appended to applied-<profile>.tsv (a write-ahead
+# record: path, what was there, where the original went, the link's source), then made. Originals that are real
+# files or folders are moved (never copied or deleted) into stash/. Every step is a single rename, and undoing a
+# record is idempotent: it works whether the step it describes happened or not. While a switch runs, `txn` exists;
+# if it is still there later (crash, kill, power cut, an error), the next dots run puts everything back to yomichi
+# first (the known-good base), as does the session loop before it starts Hyprland. One lock serializes all runs.
 # Spec: docs/specs/2026-12-08-dots-switch-design.md
 set -euo pipefail
+umask 022
 
 Y=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 PROFILES=${DOTS_PROFILES:-$Y/config/dots/profiles}
 export DOTS_HOME=${DOTS_HOME:-$HOME/.local/share/dots} YOMICHI=$Y
 S=${XDG_STATE_HOME:-$HOME/.local/state}/yomichi/dots
 BASE=yomichi
-mkdir -p "$S"
+DRIFT="" LOCKED="" FAULT_N=0 H=""
 
-die() { echo "dots: $*" >&2; exit 1; }
-current() { cat "$S/current" 2>/dev/null || echo "$BASE"; }
-pfile() { [ -f "$PROFILES/$1" ] || die "no profile '$1' (dots list)"; echo "$PROFILES/$1"; }
+die()  { echo "dots: $*" >&2; exit 1; }
+warn() { echo "dots: $*" >&2; }
+log()  { echo "$(date '+%F %T') $*" >> "$S/history.log" 2>/dev/null || true; }
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
+under() { [ "$1" = "$2" ] || [[ $1 == "$2"/* ]]; }             # under <path> <dir>: <path> is <dir> or inside it
+overlaps() { under "$1" "$2" || under "$2" "$1"; }
+
+home_ok() {  # refuse to run where a mistake would land outside a normal user's home
+  [ "$(id -u)" -ne 0 ] || die "don't run dots as root: it would leave root-owned files in your home"
+  [[ ${HOME:-} == /?* ]] && [ -d "$HOME" ] || die "HOME ('${HOME:-}') is not a usable home folder"
+  H=$(cd "$HOME" && pwd -P)
+  [ "$H" != / ] || die "HOME is /; refusing"
+}
+
+# --- profiles ---------------------------------------------------------------------------------------------------
+pname_ok() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ && $1 != *..* && $1 != *.install ]]; }
+pfile() { pname_ok "$1" || die "'$1' is not a profile name"; [ -f "$PROFILES/$1" ] || die "no profile '$1' (dots list)"; echo "$PROFILES/$1"; }
 key() { sed -n "s/^$2=//p" "$1" | tail -1; }                     # key <file> <key>
-title() { local f t; f=$(pfile "$1"); t=$(key "$f" name); echo "${t:-$1}"; }
+title() { local t=""; pname_ok "$1" && [ -f "$PROFILES/$1" ] && t=$(key "$PROFILES/$1" name); echo "${t:-$1}"; }
 
 entries() {  # entries <file>: "<dest>\t<source>" with $HOME/$DOTS_HOME/$YOMICHI expanded
   local f=$1 dest src
@@ -43,33 +67,101 @@ entries() {  # entries <file>: "<dest>\t<source>" with $HOME/$DOTS_HOME/$YOMICHI
   done < "$f"
 }
 
+dest_problem() {  # dest_problem <dest>: says why <dest> can't be a profile path (nothing when it can)
+  local d=$1 r
+  case $d in */|*//*|*$'\t'*|*$'\n'*) echo "'$d' is not a clean relative path"; return ;; esac
+  [[ $d == .config/?* || $d == .local/share/?* ]] || { echo "'$d' is not under .config/ or .local/share/"; return; }
+  case /$d/ in */../*|*/./*) echo "'$d' has a . or .. part"; return ;; esac
+  for r in "$(realpath -m -- "$S")" "$(realpath -m -- "$DOTS_HOME")" "$(realpath -m -- "$Y")"; do
+    overlaps "$H/$d" "$r" && { echo "'$d' overlaps $r"; return; }
+  done
+  return 0
+}
+
+src_problem() {  # src_problem <source>: says why <source> can't be linked to
+  local s=$1 r
+  [[ $s == /* ]] || { echo "source '$s' is not an absolute path"; return; }
+  [[ $s != *$'\t'* && $s != *$'\n'* ]] || { echo "source '$s' has a tab or newline"; return; }
+  [ -e "$s" ] || { echo "$s is missing"; return; }
+  r=$(realpath -e -- "$s")
+  under "$r" "$(realpath -m -- "$DOTS_HOME")" || under "$r" "$(realpath -m -- "$Y")" \
+    || { echo "source $s is outside $DOTS_HOME and $Y"; return; }
+  return 0
+}
+
+validate() {  # validate <profile>: every path and source line is safe to act on, else die naming the first problem
+  local p=$1 f dest src why e pat seen=()
+  f=$(pfile "$p") || exit 1
+  while IFS=$'\t' read -r dest src; do
+    why=$(dest_problem "$dest"); [ -z "$why" ] || die "$p: $why"
+    [ -n "$src" ] || die "$p: '$dest' has no source"
+    why=$(src_problem "$src"); [ -z "$why" ] || die "$p: $why (try: dots install $p)"
+    for e in "${seen[@]}"; do overlaps "$H/$dest" "$H/$e" && die "$p: '$dest' and '$e' overlap (the same path, or one inside the other)"; done
+    seen+=("$dest")
+  done < <(entries "$f")
+  while IFS= read -r pat; do
+    [ ${#pat} -ge 6 ] || die "$p: stop=$pat is too short a pattern; it could end unrelated apps"
+  done < <(sed -n 's/^stop=//p' "$f")
+}
+
+target() {  # target <dest>: prints $H/<dest> when no folder on the way there is a symlink or a file
+  local p=$H rest=$1
+  while [[ $rest == */* ]]; do
+    p=$p/${rest%%/*}; rest=${rest#*/}
+    [ ! -L "$p" ] || { warn "$p is a symlink; not writing through it (it could lead into the repo or anywhere)"; return 1; }
+    [ ! -e "$p" ] || [ -d "$p" ] || { warn "$p is not a folder"; return 1; }
+  done
+  echo "$H/$1"
+}
+
+move_problem() {  # move_problem <abs>: says why what is at <abs> couldn't be moved to the stash or replaced
+  local abs=$1 p=${1%/*}
+  while [ ! -e "$p" ]; do p=${p%/*}; done
+  [ -w "$p" ] || { echo "$p is not writable"; return; }
+  if [ -e "$abs" ] && [ ! -L "$abs" ]; then
+    [ ! -d "$abs" ] || [ -w "$abs" ] || { echo "$abs can't be moved (no write permission on the folder itself)"; return; }
+    [ "$(stat -c %d -- "$abs")" = "$(stat -c %d -- "$S/stash")" ] \
+      || { echo "$abs is on another filesystem than $S (moving it would be a copy, not a rename)"; return; }
+  fi
+  return 0
+}
+
 sandbox() {  # sandbox <profile> <dir>: a throwaway $HOME holding the profile's links (preflight, tests/dots-nested.sh)
   local dest src
+  validate "$1"
   while IFS=$'\t' read -r dest src; do mkdir -p "$(dirname "$2/$dest")"; ln -s "$src" "$2/$dest"; done < <(entries "$(pfile "$1")")
 }
 
 preflight() {  # preflight <profile>: refuse before touching anything
-  local f dest src c missing="" sb out
-  f=$(pfile "$1")
+  local p=$1 f dest src c abs why missing="" sb out
+  f=$(pfile "$p") || exit 1
+  validate "$p"
   for c in $(key "$f" requires); do command -v "$c" >/dev/null || missing+=" $c"; done
-  [ -z "$missing" ] || die "$1 needs:$missing (try: dots install $1)"
+  [ -z "$missing" ] || die "$p needs:$missing (try: dots install $p)"
+  mkdir -p "$S/stash" 2>/dev/null || true
+  [ -w "$S" ] && [ -w "$S/stash" ] || die "the state folder $S is not writable"
   while IFS=$'\t' read -r dest src; do
-    [ -e "$src" ] || die "$1: $src is missing (try: dots install $1)"
+    abs=$(target "$dest") || die "$p: refusing to touch ~/$dest"
+    why=$(move_problem "$abs"); [ -z "$why" ] || die "$p: $why"
+    if [ -L "$abs" ] && [ "$(readlink -- "$abs")" = "$src" ] && [ "$(current)" != "$p" ]; then
+      die "$p: $abs already points at $src, but dots has no record of linking it, so it can't know what was there before. Put the original back by hand (see $S/history.log and $S/stash)"
+    fi
   done < <(entries "$f")
   [ -n "${DOTS_NO_CHECKS:-}" ] && return 0
+  [ "$p" = "$BASE" ] && return 0   # the way back to the base is never blocked by the checks below
   out=$(secrets_problem); [ -z "$out" ] || die "not switching while $out"
   # The profile's Hyprland config must parse, read through its links in a throwaway $HOME.
   sb=$(mktemp -d)
-  sandbox "$1" "$sb"
+  sandbox "$p" "$sb"
   if [ -f "$sb/.config/hypr/hyprland.lua" ] && command -v Hyprland >/dev/null; then
-    out=$(cd "$sb" && HOME=$sb timeout 20 Hyprland --verify-config -c "$sb/.config/hypr/hyprland.lua" 2>&1) || true
+    out=$(cd "$sb" && HOME=$sb timeout 20 Hyprland --verify-config -c "$sb/.config/hypr/hyprland.lua" 2>&1 9>&-) || true
     rm -rf "$sb"
-    grep -q '^config ok' <<<"$out" || { echo "$out" | tail -5 >&2; die "$1: its Hyprland config doesn't load"; }
+    grep -q '^config ok' <<<"$out" || { echo "$out" | tail -5 >&2; die "$p: its Hyprland config doesn't load"; }
   else rm -rf "$sb"; fi
   # check=<command> lines: each must exit 0 (e.g. the profile's shell starts with the installed Quickshell).
   while IFS= read -r c; do
     [ -n "$c" ] || continue
-    out=$(YOMICHI=$Y DOTS_HOME=$DOTS_HOME sh -c "$c" 2>&1) || { echo "$out" | tail -5 >&2; die "$1: check failed: $c"; }
+    out=$(YOMICHI=$Y DOTS_HOME=$DOTS_HOME sh -c "$c" 2>&1 9>&-) || { echo "$out" | tail -5 >&2; die "$p: check failed: $c"; }
   done < <(sed -n 's/^check=//p' "$f")
 }
 
@@ -103,75 +195,210 @@ secrets_fix() {  # hand the name back to ksecretd: end the other owner by PID, s
   echo "saved logins are back on KWallet; it is locked now, so the next app asks for your password once"
 }
 
-relink() {  # relink <source> <path>: point <path> at <source> in one step (no moment where it is missing)
-  ln -s "$1" "$2.dots-new" && mv -fT "$2.dots-new" "$2"
+# --- state ------------------------------------------------------------------------------------------------------
+put() { local t; t=$(mktemp "$1.XXXXXX") && printf '%s\n' "$2" > "$t" && mv -f -- "$t" "$1"; }   # atomic write
+applied() { local f; for f in "$S"/applied-*.tsv; do [ -e "$f" ] || continue; f=${f##*/applied-}; echo "${f%.tsv}"; done; }
+current() { local a; a=$(applied | head -1); echo "${a:-$BASE}"; }   # the profile whose record exists, else the base
+unfinished() { [ -e "$S/txn" ] || [ "$(applied | wc -l)" -gt 1 ]; }
+
+lock() {  # one dots run at a time changes anything (a double key press, the overlay's watchdog, the session loop)
+  [ -z "$LOCKED" ] || return 0
+  mkdir -p "$S" && exec 9>>"$S/lock" || die "can't open $S/lock"
+  flock -w "${DOTS_LOCK_WAIT:-60}" 9 || die "another dots run is still busy (waited ${DOTS_LOCK_WAIT:-60} s)"
+  LOCKED=1
+}
+unlock() { exec 9>&-; LOCKED=""; }
+
+on_signal() {  # SIGINT/TERM/HUP while switching: put everything back before going
+  trap - INT TERM HUP
+  if [ -n "$LOCKED" ] && unfinished; then warn "interrupted; putting things back"; recover || true; fi
+  exit 143
+}
+trap on_signal INT TERM HUP
+
+fault() {  # a numbered step where tests inject trouble: DOTS_FAULT=fail@N | kill@N | term@N | slow
+  [ -n "${DOTS_FAULT:-}" ] || return 0
+  FAULT_N=$((FAULT_N + 1))
+  case ,$DOTS_FAULT, in *,slow,*) sleep 0.05 ;; esac
+  case ,$DOTS_FAULT, in
+    *,fail@$FAULT_N,*) warn "injected failure at step $FAULT_N"; return 1 ;;
+    *,kill@$FAULT_N,*) kill -KILL $$ ;;
+    *,term@$FAULT_N,*) kill -TERM $$ ;;
+  esac
+  return 0
 }
 
-stop_apps() {  # stop_apps <profile>: end the background apps only that profile starts (stop=<pkill -f pattern>)
-  local pat
-  [ -n "${DOTS_NO_STOP:-}" ] && return 0
-  while IFS= read -r pat; do
-    [ -n "$pat" ] && pkill -u "$(id -u)" -f -- "$pat" 2>/dev/null || true
-  done < <(sed -n 's/^stop=//p' "$(pfile "$1")")
+# --- the filesystem steps ---------------------------------------------------------------------------------------
+relink() {  # relink <target> <path>: point <path> at <target> in one rename (never a moment without it)
+  local t
+  if [ -e "$2" ] && [ ! -L "$2" ]; then warn "$2 is a real file or folder; not replacing it"; return 1; fi
+  t=$(mktemp -u "$2.dots-tmp.XXXXXX")
+  ln -sT -- "$1" "$t" || return 1
+  mv -fT -- "$t" "$2" || { rm -f -- "$t"; return 1; }
+}
+clean_tmp() {  # clean_tmp <abs>: remove temporary links a killed run left next to <abs> (only links, never data)
+  local t; for t in "$1".dots-tmp.?????? "$1".dots-new; do [ -L "$t" ] && rm -f -- "$t"; done; return 0
+}
+wal() {  # wal <record> <dest> <kind> <orig> <src>: append a step, on disk before the step is made
+  printf '%s\t%s\t%s\t%s\n' "$2" "$3" "$4" "$5" >> "$1" || return 1
+  sync -d -- "$1" 2>/dev/null || true
+}
+missing_dirs() {  # missing_dirs <dest>: the folders on the way to <dest> that don't exist yet, outermost first
+  local rest=$1 d=""
+  while [[ $rest == */* ]]; do d=${d:+$d/}${rest%%/*}; rest=${rest#*/}; exists "$H/$d" || echo "$d"; done
 }
 
-activate() {  # activate <profile>: link its paths, remember what was there. ~/.config/hypr goes last
-  local p=$1 f rec dest src abs stash          # (Hyprland reloads on every change it sees there)
-  [ "$p" = "$BASE" ] && return 0
-  f=$(pfile "$p"); rec=$S/applied-$p.tsv; stash=$S/stash/$(date +%Y%m%d-%H%M%S)-$p
-  : > "$rec.new"
-  while IFS=$'\t' read -r dest src; do
-    abs=$HOME/$dest
-    mkdir -p "$(dirname "$abs")"
-    if [ -L "$abs" ]; then
-      printf '%s\tlink\t%s\t%s\n' "$dest" "$(readlink "$abs")" "$src" >> "$rec.new"
-    elif [ -e "$abs" ]; then
-      mkdir -p "$(dirname "$stash/$dest")"; mv "$abs" "$stash/$dest"
-      printf '%s\tstash\t%s\t%s\n' "$dest" "$stash/$dest" "$src" >> "$rec.new"
-    else
-      printf '%s\tabsent\t-\t%s\n' "$dest" "$src" >> "$rec.new"
-    fi
-    relink "$src" "$abs"
-  done < <(entries "$f" | awk -F'\t' '$1 == ".config/hypr" { h = $0; next } { print } END { if (h) print h }')
-  mv "$rec.new" "$rec"
-}
-
-DRIFT=""
-deactivate() {  # deactivate <profile>: put back what activate found, in reverse (~/.config/hypr first)
-  local p=$1 rec dest kind orig src abs
-  [ "$p" = "$BASE" ] && return 0
+activate() {  # activate <profile>: link its paths, ~/.config/hypr last (Hyprland reloads on every change it sees there)
+  local p=$1 f rec stash dest src abs kind orig d
+  f=$(pfile "$p") || return 1
   rec=$S/applied-$p.tsv
-  [ -f "$rec" ] || return 0
-  while IFS=$'\t' read -r dest kind orig src; do
-    abs=$HOME/$dest
-    if ! { [ -L "$abs" ] && [ "$(readlink "$abs")" = "$src" ]; }; then
-      if [ -e "$abs" ] || [ -L "$abs" ]; then
-        echo "dots: $abs was changed while $p was active; left as it is" >&2
-        [ "$kind" = stash ] && echo "dots:   the original is in $orig" >&2
-        DRIFT=1; continue
-      fi
+  [ ! -e "$rec" ] || { warn "$rec already exists"; return 1; }
+  mkdir -p "$S/stash" && stash=$(mktemp -d "$S/stash/$(date +%Y%m%d-%H%M%S)-$p.XXXXXX") || return 1
+  : > "$rec" || return 1
+  while IFS=$'\t' read -r dest src; do
+    abs=$(target "$dest") || return 1
+    clean_tmp "$abs"
+    while IFS= read -r d; do                      # new parent folders are recorded too, so going back removes them
+      wal "$rec" "$d" mkdir - - || return 1
+      mkdir -- "$H/$d" || return 1
+      fault || return 1
+    done < <(missing_dirs "$dest")
+    if [ -L "$abs" ]; then
+      kind=link; orig=$(readlink -- "$abs")
+      [ "$orig" != "$src" ] || { warn "$abs already points at $src without a record; not recording it as the original"; return 1; }
+      [[ $orig != *$'\t'* && $orig != *$'\n'* ]] || { warn "$abs's link target has a tab or newline; can't record it"; return 1; }
+    elif [ -e "$abs" ]; then kind=stash; orig=$stash/$dest
+    else kind=absent; orig=-
     fi
-    case $kind in
-      link)   relink "$orig" "$abs" ;;
-      stash)  rm -f "$abs"; mv "$orig" "$abs" ;;
-      absent) rm -f "$abs" ;;
-    esac
-  done < <(tac "$rec")
-  rm "$rec"
-  find "$S/stash" -mindepth 1 -type d -empty -delete 2>/dev/null || true
+    wal "$rec" "$dest" "$kind" "$orig" "$src" || return 1
+    fault || return 1
+    if [ "$kind" = stash ]; then
+      mkdir -p -- "${orig%/*}" && mv -T -- "$abs" "$orig" || return 1
+      fault || return 1
+    fi
+    relink "$src" "$abs" || return 1
+    fault || return 1
+  done < <(entries "$f" | awk -F'\t' '$1 == ".config/hypr" { h = $0; next } { print } END { if (h) print h }')
 }
 
-apply() {  # apply <profile>: from the current profile to <profile>, via the base
+restore_entry() {  # restore_entry <dest> <kind> <orig> <src>: 0 restored (or nothing to do), 2 kept a change made since, 1 failed
+  local dest=$1 kind=$2 orig=$3 src=$4 abs aside
+  abs=$(target "$dest") || return 1
+  clean_tmp "$abs"
+  if [ "$kind" = mkdir ]; then
+    [ -d "$abs" ] && [ ! -L "$abs" ] || return 0
+    [ -z "$(ls -A -- "$abs")" ] || return 0                    # something new is inside: keep the folder
+    rmdir -- "$abs" || return 1
+    fault || return 1
+    return 0
+  fi
+  if [ -L "$abs" ] && [ "$(readlink -- "$abs")" = "$src" ]; then   # still the profile's link: put the original back
+    case $kind in
+      link)   relink "$orig" "$abs" || return 1 ;;
+      absent) rm -f -- "$abs" || return 1 ;;
+      stash)
+        exists "$orig" || { warn "$abs: its original ($orig) is gone from the stash; leaving the link"; return 1; }
+        aside=$(mktemp -u "$abs.dots-tmp.XXXXXX")
+        mv -T -- "$abs" "$aside" || return 1
+        fault || return 1
+        mv -T -- "$orig" "$abs" || { mv -T -- "$aside" "$abs"; return 1; }
+        rm -f -- "$aside" ;;
+      *) warn "unknown record '$kind' for $dest"; return 1 ;;
+    esac
+    fault || return 1
+    return 0
+  fi
+  # Not the profile's link: the step was never made (an interrupted run), or the path was changed since.
+  case $kind in
+    link)   if [ -L "$abs" ] && [ "$(readlink -- "$abs")" = "$orig" ]; then return 0; fi
+            if ! exists "$abs"; then relink "$orig" "$abs" || return 1; return 0; fi ;;
+    absent) exists "$abs" || return 0 ;;
+    stash)  exists "$orig" || return 0                                            # never moved away
+            if ! exists "$abs"; then mv -T -- "$orig" "$abs" || return 1; return 0; fi   # moved away, link never made
+            warn "$abs was changed while the profile was active; left as it is. Its original is in $orig"
+            return 2 ;;
+  esac
+  warn "$abs was changed while the profile was active; left as it is"
+  return 2
+}
+
+deactivate() {  # deactivate <profile>: undo its record, last step first. 0 done, 1 some paths are still recorded
+  local p=$1 rec=$S/applied-$1.tsv line dest kind orig src rc t left=()
+  [ -f "$rec" ] || return 0
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    IFS=$'\t' read -r dest kind orig src <<<"$line"
+    rc=0; restore_entry "$dest" "$kind" "$orig" "$src" || rc=$?
+    case $rc in
+      0) ;;
+      2) DRIFT=1; log "kept ~/$dest as changed while $p was active (original: $orig)" ;;
+      *) left+=("$line") ;;
+    esac
+  done < <(tac -- "$rec")
+  if [ ${#left[@]} -gt 0 ]; then
+    t=$(mktemp "$rec.XXXXXX") && printf '%s\n' "${left[@]}" | tac > "$t" && mv -f -- "$t" "$rec"
+    warn "couldn't restore ${#left[@]} path(s) of $p; they stay recorded in $rec. Fix the cause, then run: dots repair"
+    return 1
+  fi
+  rm -f -- "$rec"
+  find "$S/stash" -mindepth 1 -depth -type d -empty -delete 2>/dev/null || true
+}
+
+recover() {  # (locked) undo whatever an interrupted or failed run left: back to the base, the known-good state
+  local p rc=0
+  unfinished || return 0
+  log "recovering an unfinished switch ($(cat "$S/txn" 2>/dev/null || echo 'several records'))"
+  for p in $(applied); do deactivate "$p" || rc=1; stop_apps "$p"; done
+  find "$S/stash" -mindepth 1 -depth -type d -empty -delete 2>/dev/null || true
+  [ $rc -eq 0 ] || return 1
+  rm -f -- "$S/txn"
+  log "recovered: back on $BASE"
+}
+
+ancestors() {  # this process and its parents: stop= patterns never end the dots run itself or what started it
+  local p=$$
+  while [ -n "$p" ] && [ "$p" -gt 1 ]; do echo "$p"; p=$(awk '/^PPid:/ { print $2 }' "/proc/$p/status" 2>/dev/null); done
+}
+stop_apps() {  # stop_apps <profile>: end the background apps only that profile starts (stop=<pgrep -f pattern>)
+  local f pats pat pid me
+  [ -n "${DOTS_NO_STOP:-}" ] && return 0
+  pname_ok "$1" && f=$PROFILES/$1 && [ -f "$f" ] || return 0
+  pats=$(sed -n 's/^stop=//p' "$f"); [ -n "$pats" ] || return 0
+  me=" $(ancestors | tr '\n' ' ') "
+  while IFS= read -r pat; do
+    [ ${#pat} -ge 6 ] || continue
+    for pid in $(pgrep -u "$(id -u)" -f -- "$pat" 2>/dev/null); do
+      [[ $me == *" $pid "* ]] || kill -- "$pid" 2>/dev/null || true
+    done
+  done <<<"$pats"
+}
+
+apply() {  # apply <profile> [checked]: from the current profile to <profile>, via the base
   local to=$1 from
+  lock
+  recover || die "an earlier switch couldn't be undone completely (see above); fix that, then run: dots repair"
   from=$(current)
   [ "$to" = "$from" ] && return 0
-  preflight "$to"
-  deactivate "$from"; echo "$BASE" > "$S/current"; stop_apps "$from"
-  activate "$to";     echo "$to" > "$S/current"
-  echo "$to" > "$S/just-switched"
-  date +%s > "$S/switched-at"
+  [ "${2:-}" = checked ] || preflight "$to"
+  if [ "$from" != "$BASE" ]; then
+    put "$S/txn" "leave $from" || die "can't write $S/txn"
+    deactivate "$from" || die "couldn't fully leave $from (see above). Fix the cause, then run: dots repair"
+    stop_apps "$from"
+  fi
+  if [ "$to" != "$BASE" ]; then
+    put "$S/txn" "enter $to" || die "can't write $S/txn"
+    if ! activate "$to"; then
+      warn "switching to $to failed; putting everything back"
+      recover || die "couldn't put everything back (see above); fix the cause, then run: dots repair"
+      die "not switched to $to; you are on $BASE"
+    fi
+  fi
+  rm -f -- "$S/txn"
+  log "switched $from -> $to"
+  put "$S/just-switched" "$to"; put "$S/switched-at" "$(date +%s)"
 }
 
+# --- the session ------------------------------------------------------------------------------------------------
 fly_away() {  # every monitor slides to its own empty workspace, so the windows fly off before the overlay
   [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && [ -z "${DOTS_NO_EXIT:-}" ] || return 0
   local m
@@ -188,12 +415,12 @@ splash() {  # splash in|out [profile]
     [ -f "$S/just-switched" ] || return 0
     p=$(cat "$S/just-switched"); rm -f "$S/just-switched"
   fi
-  f=$(pfile "$p")
+  f=$(pfile "$p") || return 0
   command -v qs >/dev/null || return 0
   [ "$mode" = out ] && fly_away
   DOTS_MODE=$mode DOTS_TITLE=$(title "$p") DOTS_READY=$(key "$f" ready) DOTS_PROFILE=$p DOTS_BASE=$BASE \
     DOTS_BASE_TITLE=$(title "$BASE") DOTS_BIN=$Y/bin/dots \
-    setsid -f qs -p "$Y/shell/switcher/shell.qml" >/dev/null 2>&1 &
+    setsid -f qs -p "$Y/shell/switcher/shell.qml" >/dev/null 2>&1 9>&- &
 }
 
 in_loop() {  # is a yomichi-session loop running for this login?
@@ -213,39 +440,47 @@ say() {  # say <message>: stderr, plus a notification when run from a key bind
 }
 
 cmd=${1:-status}; shift || true
+case $cmd in -h|--help|help) awk 'NR > 1 && /^# A profile/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"; exit 0 ;; esac
+home_ok
+mkdir -p "$S" 2>/dev/null || true
 case $cmd in
   list)
     for f in "$PROFILES"/*; do
-      case $f in *.install) continue ;; esac
-      p=${f##*/}; [ "$p" = "$(current)" ] && m='*' || m=' '
+      p=${f##*/}; pname_ok "$p" || continue
+      [ "$p" = "$(current)" ] && m='*' || m=' '
       printf '%s %-12s %s\n' "$m" "$p" "$(title "$p")"
     done ;;
   status)
     if [ "${1:-}" = --name ]; then current; exit 0; fi
     p=$(current); echo "profile: $p ($(title "$p"))"
-    [ -f "$S/applied-$p.tsv" ] && while IFS=$'\t' read -r dest _ _ src; do echo "  ~/$dest -> $src"; done < "$S/applied-$p.tsv"
+    for a in $(applied); do
+      while IFS=$'\t' read -r dest kind _ src; do [ "$kind" = mkdir ] || echo "  ~/$dest -> $src"; done < "$S/applied-$a.tsv"
+    done
+    if unfinished; then
+      echo "UNFINISHED switch ($(cat "$S/txn" 2>/dev/null || echo "records for: $(applied | tr '\n' ' ')")): the next dots run puts everything back to $BASE; to do it now: dots repair"
+    fi
     in_loop && echo "session loop: yes" || echo "session loop: no (dots switch needs --relogin)" ;;
   switch)
     [ $# -ge 1 ] || die "usage: dots switch <profile> [--now|--relogin]"
     to=$1; mode=${2:-}
     pfile "$to" >/dev/null
-    if [ "$to" = "$(current)" ]; then echo "already on $to"; exit 0; fi
+    if [ "$to" = "$(current)" ] && ! unfinished; then echo "already on $to"; exit 0; fi
     if ! err=$(preflight "$to" 2>&1); then   # refused: nothing changed. Say why, also when run from a key bind
       echo "$err" >&2; say "not switching to $(title "$to"): $(tail -1 <<<"$err" | sed 's/^dots: //')"; exit 1
     fi
     case $mode in
       --now)
-        apply "$to"
+        apply "$to" checked
         [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && [ -z "${DOTS_NO_EXIT:-}" ] && hyprctl reload >/dev/null 2>&1
         echo "linked $to (Hyprland reloaded; log out and back in for a clean start)" ;;
       --relogin)
-        apply "$to"; splash out "$to"; sleep 1; exit_hyprland ;;
+        apply "$to" checked; splash out "$to"; sleep 1; exit_hyprland ;;
       "")
         if ! in_loop; then  # never log out on our own: that is how a broken login screen became a lockout
           say "can't switch to $(title "$to") from this session: it wasn't started by the login screen's session loop. Log out and back in once, or run: dots switch $to --relogin"
           exit 1
         fi
-        echo "$to" > "$S/pending"
+        lock; put "$S/pending" "$to" || die "can't write $S/pending"; unlock
         splash out "$to"; sleep "${DOTS_SPLASH_WAIT:-0.8}"
         exit_hyprland ;;
       *) die "unknown option $mode" ;;
@@ -254,6 +489,15 @@ case $cmd in
   check)
     [ $# -ge 1 ] || die "usage: dots check <profile>"
     preflight "$1"; echo "$1: ready to switch" ;;
+  repair)
+    lock
+    if unfinished; then
+      recover || die "some paths still couldn't be restored (see above); fix the cause and run dots repair again"
+      echo "repaired: back on $BASE"
+    else
+      [ "${1:-}" = --quiet ] || echo "nothing to repair (on $(current))"
+    fi
+    [ -z "$DRIFT" ] || exit 3 ;;
   confirm)
     rm -f "$S/switched-at" "$S/just-switched"
     p=$(secrets_problem); [ -z "$p" ] || say "$(title "$(current)") is up, but $p" ;;
@@ -261,13 +505,20 @@ case $cmd in
     if [ "${1:-}" = --fix ]; then secrets_fix; exit; fi
     p=$(secrets_problem); [ -z "$p" ] && echo "saved logins: KWallet (ksecretd)" || { echo "dots: $p" >&2; exit 1; } ;;
   apply-pending)
+    lock
+    if ! recover; then rm -f "$S/pending"; die "an unfinished switch couldn't be undone; not applying a new one (dots repair)"; fi
     [ -f "$S/pending" ] || exit 0
     to=$(cat "$S/pending"); rm -f "$S/pending"
+    pname_ok "$to" || die "ignoring a pending switch to '$to': not a profile name"
     apply "$to"
     [ -z "$DRIFT" ] || exit 3 ;;
   fallback)  # used by yomichi-session after a crash right after a switch
+    lock
+    recover || die "couldn't undo an unfinished switch (dots repair)"
     p=$(current); [ "$p" = "$BASE" ] && exit 0
-    deactivate "$p"; echo "$BASE" > "$S/current"; stop_apps "$p"; rm -f "$S/just-switched" "$S/switched-at"
+    put "$S/txn" "leave $p"
+    deactivate "$p" || die "couldn't fully leave $p (see above); run: dots repair"
+    rm -f "$S/txn" "$S/just-switched" "$S/switched-at"; stop_apps "$p"
     echo "dots: $p failed right after the switch; back on $BASE" >&2
     [ -z "$DRIFT" ] || exit 3 ;;
   splash) splash "${1:-in}" "${2:-}" ;;
@@ -279,6 +530,5 @@ case $cmd in
     pfile "$1" >/dev/null
     [ -x "$PROFILES/$1.install" ] || die "$1 has nothing to install"
     "$PROFILES/$1.install" "${@:2}" ;;
-  -h|--help|help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command $cmd (dots help)" ;;
 esac

@@ -17,6 +17,15 @@ How it works:
 - A profile (`profiles/<name>`) lists the paths under `$HOME` it takes over. `yomichi` owns none: it is what
   `install.sh` set up. Switching remembers what each path was (link, real folder, or nothing) and restores
   exactly that when you leave. Real files are moved to `~/.local/state/yomichi/dots/stash`, never deleted.
+- Every change is written to `applied-<profile>.tsv` before it is made, and each one is a single rename, so a switch
+  that fails, is killed or loses power half way can always be undone: the next `dots` run (or the session loop
+  before it starts Hyprland) puts everything back to `yomichi`. `dots repair` does it on the spot, and
+  `dots status` says when a switch is unfinished. One lock keeps two runs (a double key press) from overlapping.
+- Profile paths are checked before anything moves: only under `~/.config/` or `~/.local/share/`, no `..`, no
+  overlaps with each other, the repo, `$DOTS_HOME` or dots' state, never written through a symlinked folder, and
+  sources only from the repo or `$DOTS_HOME`. A path that can't be moved (permissions, another filesystem) refuses
+  the switch, and so does a path that already points at the profile without a record (a lost state file), so a
+  profile's own links can never be saved as "originals".
 - Safety nets: every switch first runs `dots check <profile>` (its Hyprland config must parse in a throwaway
   `$HOME`, and every `check=` line in the profile must pass), so a refused switch changes nothing. After the
   switch the overlay waits for the profile's `ready=` layer; if it doesn't show up in 20 s, it goes back to
@@ -42,7 +51,12 @@ How it works:
   Super+Ctrl+V, and Ctrl+Super+S/M/D/Escape for its launching special workspaces). Spotlight's guide reads the shared file too.
 
 Testing without risking the login: `tests/dots-safe.sh` runs the greeter command the way greetd does, the
-session loop with a fake Hyprland, and `dots check` for every profile. Nothing it does touches the desktop.
+session loop with a fake Hyprland, the switch safety suite, and `dots check` for every profile, then confirms a
+fingerprint of the live setup didn't change. Nothing it does touches the desktop. `tests/dots.test.sh` and
+`tests/dots-safety.test.sh` run inside a bubblewrap sandbox (`tests/lib/sandbox.sh`): the real home is hidden and
+read-only, there is no session bus or Hyprland socket, and kill/pkill only see the test's own processes. The safety
+suite compares full snapshots of a realistic fake home (modes, links, contents) and makes every step of a switch fail,
+get SIGTERM and get SIGKILL in turn (`DOTS_FAULT=fail@N|term@N|kill@N`), checking the home ends up byte-identical.
 `tests/dots-safe.sh --nested` adds the nested tier: `tests/dots-nested.sh <profile>` starts the profile's whole
 Hyprland as a window on workspace 5 (no focus), with a throwaway `$HOME` holding the profile's links, its own
 `XDG_RUNTIME_DIR` and session bus, stub `pkill`/`systemctl`, and a deny-list for startup commands that reach outside
