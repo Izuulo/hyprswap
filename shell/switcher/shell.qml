@@ -4,7 +4,8 @@
 //                  (the new shell's bar), then runs `dots confirm`, fades out and quits. This is the switch's
 //                  watchdog: if nothing matches within DOTS_READY_TIMEOUT ms (20 s) and DOTS_PROFILE isn't
 //                  DOTS_BASE, it says so and goes back to the base profile after 10 s (Esc stays)
-// DOTS_TITLE = the profile's display name. Looks like the lock screen: blurred wallpaper, lock colours.
+// DOTS_TITLE = the profile's display name. Looks: the wallpaper faded to grey,
+// "Switching to <name>" bottom left in Spotlight's font.
 // Preview: DOTS_MODE=out DOTS_TITLE=Test DOTS_PREVIEW_MS=3000 qs -p shell/switcher/shell.qml
 //   failure screen: DOTS_MODE=in DOTS_TITLE=Test DOTS_PROFILE=test DOTS_READY=nomatch DOTS_READY_TIMEOUT=1000
 //                   DOTS_PREVIEW_MS=8000 qs -p shell/switcher/shell.qml   (a preview never switches)
@@ -37,12 +38,13 @@ ShellRoot {
     Behavior on cover { NumberAnimation { duration: root.leaving ? 650 : 420; easing.type: Easing.OutCubic } }
     Component.onCompleted: if (mode === "out") cover = 1
 
-    property var colors: ({ surface: "#131313", on_surface: "#e2e2e2", on_surface_variant: "#c6c6c6", primary: "#ffffff" })
+    // Spotlight's text font (Settings > Appearance > Fonts), so this reads like Spotlight.
+    property string font: "JetBrainsMono Nerd Font"
     FileView {
-        path: root.home + "/.config/quickshell/lockscreen/colors.json"
+        path: root.home + "/.config/spotlight/settings.json"
         blockLoading: true
         printErrors: false
-        onLoaded: { try { root.colors = Object.assign({}, root.colors, JSON.parse(text())) } catch (e) {} }
+        onLoaded: { try { const f = JSON.parse(text()).appearance.font; if (f) root.font = f } catch (e) {} }
     }
 
     function leave() {
@@ -128,7 +130,7 @@ ShellRoot {
                     if (root.failed && event.key === Qt.Key_Escape) { root.stay(); event.accepted = true }
                 }
 
-                Rectangle { anchors.fill: parent; color: root.colors.surface }
+                Rectangle { anchors.fill: parent; color: "#2a2a2a" }   // until the wallpaper loads
                 Image {
                     id: wall
                     anchors.fill: parent
@@ -138,58 +140,27 @@ ShellRoot {
                     cache: false
                     visible: false
                 }
-                MultiEffect {
+                MultiEffect {   // the wallpaper in grey, a little darker so the text reads
                     anchors.fill: parent
                     source: wall
                     visible: wall.status === Image.Ready
-                    blurEnabled: true; blur: 1.0; blurMax: 64
-                    brightness: -0.35
-                    saturation: -0.1
+                    saturation: -1.0
+                    brightness: -0.18
                 }
 
                 Column {
-                    anchors.centerIn: parent
-                    spacing: 18
-                    scale: 0.96 + 0.04 * root.cover
+                    anchors { left: parent.left; bottom: parent.bottom; leftMargin: 56; bottomMargin: 48 }
+                    spacing: 6
                     Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: root.failed ? "Didn't start" : root.mode === "in" ? "Welcome to" : "Switching to"
-                        color: root.colors.on_surface_variant
-                        font { family: "JetBrainsMono Nerd Font"; pixelSize: 22; letterSpacing: 4; capitalization: Font.AllUppercase }
+                        text: root.failed ? root.target + " didn't start" : "Switching to " + root.target
+                        color: "#f2f2f2"
+                        font { family: root.font; pixelSize: 26 }
                     }
                     Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: root.target
-                        color: root.colors.on_surface
-                        font { pixelSize: 84; weight: Font.Light }
-                    }
-                    Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
                         visible: root.failed
                         text: "Going back to " + root.baseTitle + " in " + root.countdown + " s  ·  Esc stays here"
-                        color: root.colors.on_surface_variant
-                        font { pixelSize: 20 }
-                    }
-                    Row {   // three breathing dots
-                        visible: !root.failed
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        spacing: 14
-                        topPadding: 8
-                        Repeater {
-                            model: 3
-                            Rectangle {
-                                required property int index
-                                width: 9; height: 9; radius: 4.5
-                                color: root.colors.primary
-                                SequentialAnimation on opacity {
-                                    loops: Animation.Infinite
-                                    PauseAnimation { duration: index * 180 }
-                                    NumberAnimation { from: 0.2; to: 1; duration: 420; easing.type: Easing.InOutSine }
-                                    NumberAnimation { from: 1; to: 0.2; duration: 420; easing.type: Easing.InOutSine }
-                                    PauseAnimation { duration: (2 - index) * 180 }
-                                }
-                            }
-                        }
+                        color: "#c8c8c8"
+                        font { family: root.font; pixelSize: 16 }
                     }
                 }
             }
