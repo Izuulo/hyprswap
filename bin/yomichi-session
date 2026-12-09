@@ -3,7 +3,7 @@
 # in a loop so `dots switch <profile>` can restart Hyprland with another profile without logging out.
 #   before every start                            -> undo a switch that was interrupted half way (dots repair).
 #   Hyprland exits with a switch pending          -> apply it, start again.
-#   it exits soon after a switch (crash or not)   -> back to yomichi, start again.
+#   it exits soon after a switch (crash or not)   -> back to the base (your setup), start again.
 #   it exits within $DOTS_QUICK s, 3 times in a row -> give up (back to the login screen), never loop forever.
 #   otherwise (you logged out)                     -> done.
 export YOMICHI_SESSION=1
@@ -14,6 +14,7 @@ mkdir -p "$S"
 echo $$ > "$S/session.pid"   # dots looks for the loop here (apps started outside Hyprland lack YOMICHI_SESSION)
 log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
 profile() { "$D" status --name; }
+base() { "$D" status --base; }   # ~/.config/dots/config's base= (yomichi on this machine)
 
 "$D" apply-pending 2>>"$LOG" || log "pending switch: dots exited $?"
 quick=0
@@ -31,7 +32,7 @@ while :; do
     continue
   fi
   at=$(cat "$S/switched-at" 2>/dev/null || echo 0)   # cleared by `dots confirm` once the new profile is up
-  if [ "$(profile)" != yomichi ] && { [ "$rc" -ne 0 ] || [ "$ran" -lt "${DOTS_QUICK:-5}" ]; } \
+  if [ "$(profile)" != "$(base)" ] && { [ "$rc" -ne 0 ] || [ "$ran" -lt "${DOTS_QUICK:-5}" ]; } \
      && [ $(( $(date +%s) - at )) -lt "${DOTS_CRASH_WINDOW:-20}" ]; then
     "$D" fallback 2>>"$LOG"
     continue
@@ -39,7 +40,7 @@ while :; do
   if [ "$ran" -lt "${DOTS_QUICK:-5}" ]; then
     quick=$(( quick + 1 ))
     if [ "$quick" -ge 3 ]; then log "Hyprland died at once 3 times, giving up"; exit 1; fi
-    [ "$(profile)" != yomichi ] && "$D" fallback 2>>"$LOG"
+    [ "$(profile)" != "$(base)" ] && "$D" fallback 2>>"$LOG"
     continue
   fi
   break

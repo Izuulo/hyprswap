@@ -16,8 +16,8 @@ if [ -z "${DOTS_IN_SANDBOX:-}" ]; then
     --ro-bind "$_sb_repo" "$_sb_repo" --remount-ro "$_sb_home" \
     --unshare-pid --unshare-ipc --unshare-net --unshare-uts --die-with-parent --new-session \
     --unsetenv HYPRLAND_INSTANCE_SIGNATURE --unsetenv WAYLAND_DISPLAY --unsetenv DISPLAY \
-    --unsetenv DBUS_SESSION_BUS_ADDRESS --unsetenv YOMICHI_SESSION --unsetenv XDG_STATE_HOME \
-    --unsetenv DOTS_HOME --unsetenv DOTS_PROFILES --setenv XDG_RUNTIME_DIR /tmp/runtime \
+    --unsetenv DBUS_SESSION_BUS_ADDRESS --unsetenv YOMICHI_SESSION --unsetenv XDG_STATE_HOME --unsetenv XDG_CONFIG_HOME \
+    --unsetenv DOTS_HOME --unsetenv DOTS_PROFILES --unsetenv DOTS_YES --unsetenv DOTS_TRACE --setenv XDG_RUNTIME_DIR /tmp/runtime \
     --setenv DOTS_IN_SANDBOX 1 --setenv SANDBOX_REAL_HOME "$_sb_home" --setenv SANDBOX_REPO "$_sb_repo" \
     /usr/bin/env bash "$_sb_self" "$@"
 fi
@@ -26,7 +26,8 @@ fi
 _sb_fail() { echo "sandbox: isolation probe failed: $*; not running the test" >&2; exit 2; }
 mkdir -p /tmp/runtime && chmod 700 /tmp/runtime
 ( : > "$SANDBOX_REAL_HOME/.dots-sandbox-probe" ) 2>/dev/null && _sb_fail "the real home is writable"
-[ -z "$(ls -A "$SANDBOX_REAL_HOME" | grep -vx "$(basename "$SANDBOX_REPO")")" ] || _sb_fail "the real home is visible"
+_sb_top=${SANDBOX_REPO#"$SANDBOX_REAL_HOME"/}; _sb_top=${_sb_top%%/*}   # the repo's folder in the home (a worktree is deeper)
+[ -z "$(ls -A "$SANDBOX_REAL_HOME" | grep -vx "$_sb_top")" ] || _sb_fail "the real home is visible"
 ( : > "$SANDBOX_REPO/.dots-sandbox-probe" ) 2>/dev/null && _sb_fail "the repo is writable"
 [ -z "$(ls -A /run/user)" ] || _sb_fail "/run/user is visible (session bus, Hyprland socket)"
 [ "$(pgrep -c . 2>/dev/null)" -lt 20 ] || _sb_fail "host processes are visible (no PID namespace)"

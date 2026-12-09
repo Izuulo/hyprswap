@@ -17,6 +17,7 @@ section() { [ -z "$VERBOSE" ] || printf '\n== %s\n' "$1"; }
 
 export HOME=$T/home DOTS_PROFILES=$T/profiles DOTS_HOME=$T/src
 export DOTS_NO_SPLASH=1 DOTS_NO_EXIT=1 DOTS_NO_NOTIFY=1 DOTS_NO_CHECKS=1 DOTS_SECRETS_OWNER=ksecretd
+export DOTS_YES=1   # never ask, even when the tests are run from a terminal (the prompt has its own tests)
 S=$HOME/.local/state/yomichi/dots
 dots() { "$Y/bin/dots" "$@"; }
 
@@ -159,7 +160,7 @@ for i in $(seq 1 12); do
   same_home 2>/dev/null || { bad "cycle $i: home differs after the round trip"; break; }
 done
 check 'back_to_base' "12 round trips: home identical, stash empty, state clean"
-check '[ "$(ls "$S" | grep -v -e "^lock$" -e "^history.log$" -e "^stash$" -e "^just-switched$" -e "^switched-at$")" = "" ]' "the state folder holds nothing else after many switches"
+check '[ "$(ls "$S" | grep -v -e "^lock$" -e "^history.log$" -e "^stash$" -e "^backups$" -e "^just-switched$" -e "^switched-at$")" = "" ]' "the state folder holds nothing else after many switches"
 dots switch alpha --now >/dev/null 2>&1; a=$(snap "$HOME")
 dots switch alpha --now >/dev/null 2>&1; rc=$?
 check '[ $rc -eq 0 ] && same_as "$a"' "switching to the profile you are on changes nothing"
@@ -295,6 +296,14 @@ dots switch yomichi --now >/dev/null 2>"$T/err"; rc=$?
 check '[ $rc -eq 3 ] && [ "$(cat "$HOME/.config/fish/config.fish")" = theirs ]' "a path changed while active is kept, exit 3"
 check '[ "$(snap "$st/.config/fish")" = "$ORIG_FISH" ] && grep -q "$st/.config/fish" "$T/err"' "its original stays in the stash and the message says where"
 check 'state_clean && links_to .config/hypr "$T/repo/config/hypr" && [ "$(cat "$HOME/.config/starship.toml")" = "my star" ]' "everything else is restored and the state is clean"
+# An empty folder inside an original kept in the stash is data too: later switches must not tidy it away.
+fresh
+mkdir "$HOME/.config/fish/empty"
+dots switch alpha --now >/dev/null 2>&1
+st=$(stashdir)
+rm "$HOME/.config/fish"; mkdir "$HOME/.config/fish"
+dots switch yomichi --now >/dev/null 2>&1; dots switch beta --now >/dev/null 2>&1; dots switch yomichi --now >/dev/null 2>&1
+check '[ -d "$st/.config/fish/empty" ] && [ -f "$st/.config/fish/config.fish" ]' "a kept original keeps its empty folders through later switches"
 
 # stop= patterns never end dots itself (a pattern matching its own command line used to kill the switch half way)
 fresh
@@ -312,6 +321,155 @@ DOTS_NO_STOP= dots switch yomichi --now >/dev/null 2>&1
 sleep 0.2
 check '! kill -0 $app 2>/dev/null' "leaving a profile ends its stop= apps"
 kill $app 2>/dev/null; wait $app 2>/dev/null
+
+# ---------------------------------------------------------------------------------------------------------------
+section "11. the plan is what runs"
+# `dots plan --raw` before a switch must list exactly the steps the switch then carries out (DOTS_TRACE logs each
+# executed plan line), for every kind of switch: in, out, profile to profile, a changed path, an unfinished switch.
+STEPS='^(restore|mkdir|stash|link)\b'
+plan_is_run() {  # plan_is_run <description> <setup> <profile>
+  local d=$1 setup=$2 p=$3 planned ran
+  fresh; eval "$setup" >/dev/null 2>&1
+  planned=$(dots plan "$p" --raw 2>/dev/null | grep -E "$STEPS")
+  rm -f "$T/trace"
+  DOTS_TRACE=$T/trace dots switch "$p" --now >/dev/null 2>&1
+  ran=$(cat "$T/trace" 2>/dev/null)
+  if [ -n "$ran" ] && [ "$planned" = "$ran" ]; then ok "plan == executed steps: $d"
+  else bad "plan == executed steps: $d"; diff <(echo "$planned") <(echo "$ran") | head -8; fi
+}
+plan_is_run "base -> alpha"                    ":"                                          alpha
+plan_is_run "base -> beta"                     ":"                                          beta
+plan_is_run "alpha -> base"                    "dots switch alpha --now"                    yomichi
+plan_is_run "alpha -> beta (predicted after leaving alpha)" "dots switch alpha --now"       beta
+plan_is_run "beta -> alpha"                    "dots switch beta --now"                     alpha
+plan_is_run "alpha -> base with a path changed meanwhile" \
+  'dots switch alpha --now; rm "$HOME/.config/fish"; mkdir "$HOME/.config/fish"; echo x > "$HOME/.config/newparent/deep/y"' yomichi
+plan_is_run "an unfinished (killed) switch, then beta" \
+  '(DOTS_FAULT=kill@6 "$Y/bin/dots" switch alpha --now; exit 0) 2>/dev/null' beta
+plan_is_run "a killed switch back, then alpha" \
+  'dots switch alpha --now; (DOTS_FAULT=kill@4 "$Y/bin/dots" switch yomichi --now; exit 0) 2>/dev/null' alpha
+fresh
+check '[ "$(dots plan alpha --raw | grep -c "^mkdir")" = 2 ] && dots plan alpha --raw | tail -2 | grep -q "^link	.config/hypr	"' "the plan creates both new folders and links ~/.config/hypr last"
+
+section "12. a dry run changes nothing"
+DRYOUT=/tmp/dots-dry.out   # outside $T, which snapall covers
+snapall() { (cd "$T" && find . -printf '%p\t%y\t%m\t%l\t%s\n' | LC_ALL=C sort); }   # everything: home, state, repo, sources
+dry_same() {  # dry_same <description> <args>: the run changes nothing at all
+  local before after rc
+  before=$(snapall); dots switch $2 >"$DRYOUT" 2>&1; rc=$?; after=$(snapall)
+  check '[ "$before" = "$after" ]' "dry run changes nothing: $1"
+  return $rc
+}
+fresh; dots status >/dev/null
+dry_same "base -> alpha" "alpha --now --dry-run"; rc=$?
+check '[ $rc -eq 0 ]' "a dry run that would work exits 0"
+check 'grep -q "will put aside ~/.config/fish (real folder, 2 files, " "$DRYOUT" && grep -q "will link ~/.config/hypr → $T/src/alpha/hypr (now: link to $T/repo/config/hypr)" "$DRYOUT"' "the dry run says what it would put aside and link, in words"
+check 'grep -q "will create ~/.config/newparent/" "$DRYOUT" && grep -q "Back up first" "$DRYOUT"' "the dry run mentions new folders and the first-use backup"
+dots switch alpha --now >/dev/null 2>&1
+dry_same "alpha -> beta" "beta --now --dry-run"
+check 'grep -q "will put back ~/.config/fish from the stash (real folder" "$DRYOUT" && grep -q "will put aside ~/.config/starship.toml (real file" "$DRYOUT" && grep -q "will stop: dots-safety-alpha-app" "$DRYOUT"' "a profile-to-profile dry run predicts the second half"
+dry_same "alpha -> base" "yomichi --now --dry-run"
+printf '%s\n' '.config/foot $DOTS_HOME/alpha/nope' > "$T/profiles/bad"
+dry_same "a refused profile" "bad --now --dry-run"; rc=$?
+check '[ $rc -ne 0 ] && grep -q "^won.t switch: .*missing" "$DRYOUT"' "a dry run of a refused switch says why and exits non-zero"
+rm -f "$T/profiles/bad"
+dry_same "without the session loop" "beta --dry-run"; rc=$?
+check '[ $rc -ne 0 ] && grep -q "session loop" "$DRYOUT"' "a dry run outside the session loop says it would be refused"
+dots switch yomichi --now >/dev/null 2>&1
+dry_same "dots plan" "alpha --now --dry-run"
+before=$(snapall); dots plan alpha >/dev/null 2>&1; dots plan alpha --raw >/dev/null 2>&1
+check '[ "$before" = "$(snapall)" ]' "dots plan changes nothing"
+
+section "13. the confirm prompt"
+if command -v script >/dev/null && script -qec true /dev/null </dev/null >/dev/null 2>&1; then
+  fresh
+  printf 'n\n' | DOTS_YES= script -qec "'$Y/bin/dots' switch alpha --now" /dev/null >"$T/tty" 2>&1
+  check 'same_home && grep -q "Switch? \[y/N\]" "$T/tty" && grep -q "will link" "$T/tty"' "from a terminal: shows the plan, asks, and 'n' changes nothing"
+  printf 'y\n' | DOTS_YES= script -qec "'$Y/bin/dots' switch alpha --now" /dev/null >/dev/null 2>&1
+  check 'is_alpha' "from a terminal: 'y' switches"
+  printf '' | DOTS_YES= script -qec "'$Y/bin/dots' switch yomichi --now --yes" /dev/null >"$T/tty" 2>&1
+  check 'back_to_base && ! grep -q "Switch?" "$T/tty"' "--yes skips the question"
+else
+  bad "no pseudo-terminal in the sandbox (script); the prompt wasn't tested"
+fi
+fresh
+DOTS_YES= dots switch alpha --now </dev/null >"$T/out" 2>&1
+check 'is_alpha && ! grep -q "Switch?" "$T/out"' "without a terminal (key binds, the session loop) it never asks"
+dots switch yomichi --now >/dev/null 2>&1
+
+section "14. init, backups, verify, restore"
+fresh
+dots init >"$T/out" 2>&1; rc=$?
+check '[ $rc -eq 0 ] && [ "$(sed -n "s/^base=//p" "$HOME/.config/dots/config")" = yomichi ]' "dots init writes the config (base=yomichi where that profile exists)"
+bk=$(ls "$S"/backups/*-init.tar 2>/dev/null | head -1)
+check '[ -n "$bk" ] && [ -f "${bk%.tar}.manifest" ] && [ "$(stat -c %a "$S/backups")" = 700 ]' "it makes a backup and a manifest in a private backups/ folder"
+check 'tar -tvf "$bk" | grep -q "^l.* .config/hypr -> $T/repo/config/hypr" && tar -tf "$bk" | grep -qx ".config/fish/config.fish"' "the backup holds real files, and links as links"
+check 'grep -q "^.config/fish/config.fish	f	600		[0-9a-f]\{64\}$" "${bk%.tar}.manifest" && grep -q "^.config/foot	-	-	-	-$" "${bk%.tar}.manifest"' "the manifest has snap()'s columns, and absent paths"
+ORIG=$(snap "$HOME"); ORIG_FULL=$(snapall)
+dots verify >/dev/null 2>&1; rc=$?
+check '[ $rc -eq 0 ]' "verify right after init: no differences"
+dots switch alpha --now >/dev/null 2>&1
+check '[ -n "$(ls "$S"/backups/*-first-alpha.tar 2>/dev/null)" ] && tar -tf "$(ls "$S"/backups/*-first-alpha.tar)" | grep -qx ".config/starship.toml"' "the first switch to a profile backs up its paths first"
+dots verify >/dev/null 2>&1; rc=$?
+check '[ $rc -eq 2 ]' "verify refuses while a profile is active"
+dots switch beta --now >/dev/null 2>&1; dots switch alpha --now >/dev/null 2>&1; dots switch yomichi --now >/dev/null 2>&1
+check '[ "$(ls "$S"/backups/*-first-alpha.tar | wc -l)" = 1 ]' "later switches don't back up again"
+dots verify >"$T/out" 2>&1; rc=$?
+check '[ $rc -eq 0 ]' "verify after several switches: the home matches the manifest"
+echo extra >> "$HOME/.config/fish/config.fish"; chmod 644 "$HOME/.config/starship.toml"; rm "$HOME/.config/btop"; mkdir -p "$HOME/.config/foot"
+dots verify >"$T/out" 2>&1; rc=$?
+check '[ $rc -eq 1 ] && grep -q "^~/.config/fish/config.fish: content changed" "$T/out" && grep -q "^~/.config/starship.toml: mode now 644 (was 640)" "$T/out"' "verify finds a changed file and a changed mode"
+check 'grep -q "^~/.config/btop: now nothing (was a link)" "$T/out" && grep -q "^~/.config/foot: now a folder (was nothing)" "$T/out"' "verify finds a removed link and a new folder"
+# restore-backup: asks first, refuses without a terminal, then puts the backup back byte for byte
+echo changed > "$HOME/.config/caelestia/hypr-user.lua"; echo new > "$HOME/.config/fish/new"
+mutated=$(snap "$HOME")
+dots restore-backup "$bk" </dev/null >/dev/null 2>&1; rc=$?
+check '[ $rc -ne 0 ] && same_as "$mutated"' "restore-backup without --yes and without a terminal refuses, nothing changes"
+dots switch alpha --now >/dev/null 2>&1; a=$(snap "$HOME")
+dots restore-backup "$bk" --yes >/dev/null 2>&1; rc=$?
+check '[ $rc -ne 0 ] && same_as "$a"' "restore-backup refuses while a profile is active"
+dots switch yomichi --now >/dev/null 2>&1
+dots restore-backup "${bk##*/}" --yes >"$T/out" 2>&1; rc=$?
+check '[ $rc -eq 0 ] && same_home' "restore-backup puts the init backup back byte for byte (contents, modes, links, absent paths)"
+check 'grep -q "match the backup" "$T/out" && dots verify >/dev/null 2>&1' "it says the result matches, and verify agrees"
+aside=$(find "$S/stash" -maxdepth 1 -name "*-restore.*" | head -1)
+check '[ "$(cat "$aside/.config/fish/new" 2>/dev/null)" = new ] && [ -d "$aside/.config/foot" ]' "what was there before is moved to the stash, not deleted"
+dots switch alpha --now >/dev/null 2>&1; dots switch yomichi --now >/dev/null 2>&1
+check '[ -d "$aside/.config/foot" ]' "and later switches leave it alone (its empty folder too)"
+# a fresh home where the tar was written from: also restores a home that lost everything
+fresh; dots init >/dev/null 2>&1; bk=$(ls "$S"/backups/*-init.tar | head -1); ORIG=$(snap "$HOME")
+rm -rf "$HOME/.config/fish" "$HOME/.config/starship.toml" "$HOME/.config/btop" "$HOME/.config/caelestia"
+dots restore-backup "$bk" --yes >/dev/null 2>&1; rc=$?
+check '[ $rc -eq 0 ] && same_home' "restore-backup rebuilds deleted folders and files exactly"
+check '! dots restore-backup /etc/passwd --yes >/dev/null 2>&1 && ! dots restore-backup nope.tar --yes >/dev/null 2>&1' "restore-backup refuses files that aren't dots backups"
+
+section "15. base=home: a setup without yomichi"
+fresh
+rm -f "$T/profiles/yomichi"
+check '[ "$(dots status --base)" = home ] && [ "$(dots status --name)" = home ]' "without a yomichi profile or a config, the base is home"
+check 'grep -q "^\* home  *Your setup$" <<<"$(dots list)"' "dots list shows it as Your setup"
+dots init >/dev/null 2>&1
+check '[ "$(sed -n "s/^base=//p" "$HOME/.config/dots/config")" = home ]' "dots init writes base=home"
+ORIG=$(snap "$HOME")
+dots switch alpha --now >/dev/null 2>&1; rc=$?
+check '[ $rc -eq 0 ] && is_alpha' "home -> alpha"
+dots switch home --now >/dev/null 2>&1; rc=$?
+check '[ $rc -eq 0 ] && same_home && stash_empty && state_clean && [ "$(dots status --name)" = home ]' "alpha -> home restores exactly"
+dots switch beta --now >/dev/null 2>&1; dots fallback >/dev/null 2>&1
+check 'same_home && [ "$(dots status --name)" = home ]' "fallback lands on home"
+(DOTS_FAULT=kill@5 "$Y/bin/dots" switch alpha --now >/dev/null 2>&1; exit 0) 2>/dev/null
+dots repair >/dev/null 2>&1
+check 'same_home && state_clean && [ "$(dots status --name)" = home ]' "a killed switch is repaired back to home"
+check 'dots verify >/dev/null 2>&1' "verify on home: no differences after all that"
+printf 'base=alpha\n' > "$HOME/.config/dots/config"
+check '! dots status >/dev/null 2>&1' "a config naming a profile that owns paths as the base is refused"
+printf 'base=../x\n' > "$HOME/.config/dots/config"
+check '! dots status >/dev/null 2>&1' "a config with a bad base name is refused"
+printf 'base=home\n' > "$HOME/.config/dots/config"
+printf '%s\n' '.config/dots/config $DOTS_HOME/alpha/x' > "$T/profiles/bad"
+dots switch bad --now >/dev/null 2>&1; rc=$?
+check '[ $rc -ne 0 ] && [ "$(cat "$HOME/.config/dots/config")" = base=home ]' "a profile can't take over dots' own config"
+rm -f "$T/profiles/bad"
 
 # ---------------------------------------------------------------------------------------------------------------
 section "10. nothing outside the sandbox was reachable"
