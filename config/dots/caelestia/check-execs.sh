@@ -6,9 +6,7 @@ D=${DOTS_HOME:-$HOME/.local/share/dots}/caelestia
 Y=${YOMICHI:-$HOME/yomichi}
 sb=$(mktemp -d) || exit 1
 trap 'rm -rf "$sb"' EXIT
-mkdir -p "$sb/.config/caelestia"
-ln -s "$D/hypr" "$sb/.config/hypr"
-ln -s "$Y/config/dots/caelestia/hypr-user.lua" "$Y/config/dots/caelestia/hypr-vars.lua" "$sb/.config/caelestia/"
+DOTS_HOME=${D%/caelestia} "$Y/bin/dots" sandbox caelestia "$sb" || exit 1   # the profile's links, as a switch makes them
 lua=$(command -v lua5.4 || command -v lua) || { echo "no lua interpreter"; exit 1; }
 HOME=$sb "$lua" "$Y/config/dots/caelestia/check-execs.lua" || exit 1
 # Anything else that could start one. The two hl.exec_cmd lines in execs.lua are known and skipped by hypr-user.lua.
