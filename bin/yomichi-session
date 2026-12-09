@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# The login session: the greeter runs this instead of start-hyprland. It runs Hyprland in a loop so
-# `dots switch <profile>` can restart Hyprland with another profile without logging out.
-# Hyprland exits with a switch pending -> apply it, start again. Exits non-zero within
-# $DOTS_CRASH_WINDOW seconds of a switch -> back to yomichi, start again. Otherwise (log out) -> done.
+# The login session: the greeter runs this (through user-session.sh) instead of start-hyprland. It runs Hyprland
+# in a loop so `dots switch <profile>` can restart Hyprland with another profile without logging out.
+#   Hyprland exits with a switch pending          -> apply it, start again.
+#   it exits soon after a switch (crash or not)   -> back to yomichi, start again.
+#   it exits within $DOTS_QUICK s, 3 times in a row -> give up (back to the login screen), never loop forever.
+#   otherwise (you logged out)                     -> done.
 export YOMICHI_SESSION=1
 D=$(dirname "$(readlink -f "$0")")/dots
 S=${XDG_STATE_HOME:-$HOME/.local/state}/yomichi/dots
@@ -10,20 +12,31 @@ LOG=$S/session.log
 mkdir -p "$S"
 echo $$ > "$S/session.pid"   # dots looks for the loop here (apps started outside Hyprland lack YOMICHI_SESSION)
 log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
+profile() { "$D" status --name; }
 
-"$D" apply-pending 2>>"$LOG" || log "pending switch failed"
+"$D" apply-pending 2>>"$LOG" || log "pending switch: dots exited $?"
+quick=0
 while :; do
-  log "start $("$D" status --name)"
+  log "start $(profile)"
+  t0=$(date +%s)
   start-hyprland; rc=$?
-  log "hyprland exited ($rc)"
+  ran=$(( $(date +%s) - t0 ))
+  log "hyprland exited ($rc) after ${ran}s"
   if [ -f "$S/pending" ]; then
-    "$D" apply-pending 2>>"$LOG" || log "switch failed, staying on $("$D" status --name)"
+    quick=0
+    "$D" apply-pending 2>>"$LOG" || log "switch: dots exited $?, now on $(profile)"
     continue
   fi
-  at=$(cat "$S/switched-at" 2>/dev/null || echo 0)
-  if [ "$rc" -ne 0 ] && [ $(( $(date +%s) - at )) -lt "${DOTS_CRASH_WINDOW:-20}" ] \
-     && [ "$("$D" status --name)" != yomichi ]; then
+  at=$(cat "$S/switched-at" 2>/dev/null || echo 0)   # cleared by `dots confirm` once the new profile is up
+  if [ "$(profile)" != yomichi ] && { [ "$rc" -ne 0 ] || [ "$ran" -lt "${DOTS_QUICK:-5}" ]; } \
+     && [ $(( $(date +%s) - at )) -lt "${DOTS_CRASH_WINDOW:-20}" ]; then
     "$D" fallback 2>>"$LOG"
+    continue
+  fi
+  if [ "$ran" -lt "${DOTS_QUICK:-5}" ]; then
+    quick=$(( quick + 1 ))
+    if [ "$quick" -ge 3 ]; then log "Hyprland died at once 3 times, giving up"; exit 1; fi
+    [ "$(profile)" != yomichi ] && "$D" fallback 2>>"$LOG"
     continue
   fi
   break

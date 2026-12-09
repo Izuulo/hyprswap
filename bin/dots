@@ -3,15 +3,18 @@
 #   dots list                         profiles, * = current
 #   dots status [--name]              current profile and what it has linked
 #   dots switch <profile>             "Switching to ..." overlay, then Hyprland restarts with that profile
-#                                     (needs the yomichi-session loop, which the greeter starts)
+#                                     (needs the yomichi-session loop, which the greeter starts; refused without it)
 #   dots switch <profile> --relogin   apply now and log out; log back in to land in it
-#                                     (what plain switch does when the loop isn't running)
-#   dots switch <profile> --now       only relink the configs, no overlay, no restart
+#   dots switch <profile> --now       only relink the configs and reload Hyprland, no overlay, no restart
+#                                     (for repairs: the old profile's apps keep running)
+#   dots check <profile>              run the checks a switch runs first, change nothing
+#   dots confirm                      the new profile came up: stop treating the switch as tentative
+#   dots secrets [--fix]              who serves saved logins (must be KWallet's ksecretd); --fix hands it back
 #   dots install <profile>            fetch what a profile needs (runs profiles/<name>.install)
 #   dots splash in|out [<profile>]    the overlay ("in" shows only right after a switch)
 #   dots apply-pending                used by yomichi-session between two Hyprland runs
 #
-# A profile is a file in config/dots/profiles/: key=value lines (name, requires, ready) and
+# A profile is a file in config/dots/profiles/: key=value lines (name, requires, ready, check, stop) and
 # "<path under $HOME>  <source>" lines. yomichi owns no paths: it is whatever install.sh linked.
 # Switching records each path's original state and puts it back exactly when you leave; nothing is deleted.
 # Spec: docs/specs/2026-12-08-dots-switch-design.md
@@ -40,52 +43,112 @@ entries() {  # entries <file>: "<dest>\t<source>" with $HOME/$DOTS_HOME/$YOMICHI
 }
 
 preflight() {  # preflight <profile>: refuse before touching anything
-  local f dest src c missing=""
+  local f dest src c missing="" sb out
   f=$(pfile "$1")
   for c in $(key "$f" requires); do command -v "$c" >/dev/null || missing+=" $c"; done
   [ -z "$missing" ] || die "$1 needs:$missing (try: dots install $1)"
   while IFS=$'\t' read -r dest src; do
     [ -e "$src" ] || die "$1: $src is missing (try: dots install $1)"
   done < <(entries "$f")
+  [ -n "${DOTS_NO_CHECKS:-}" ] && return 0
+  out=$(secrets_problem); [ -z "$out" ] || die "not switching while $out"
+  # The profile's Hyprland config must parse, read through its links in a throwaway $HOME.
+  sb=$(mktemp -d)
+  while IFS=$'\t' read -r dest src; do mkdir -p "$(dirname "$sb/$dest")"; ln -s "$src" "$sb/$dest"; done < <(entries "$f")
+  if [ -f "$sb/.config/hypr/hyprland.lua" ] && command -v Hyprland >/dev/null; then
+    out=$(cd "$sb" && HOME=$sb timeout 20 Hyprland --verify-config -c "$sb/.config/hypr/hyprland.lua" 2>&1) || true
+    rm -rf "$sb"
+    grep -q '^config ok' <<<"$out" || { echo "$out" | tail -5 >&2; die "$1: its Hyprland config doesn't load"; }
+  else rm -rf "$sb"; fi
+  # check=<command> lines: each must exit 0 (e.g. the profile's shell starts with the installed Quickshell).
+  while IFS= read -r c; do
+    [ -n "$c" ] || continue
+    out=$(YOMICHI=$Y DOTS_HOME=$DOTS_HOME sh -c "$c" 2>&1) || { echo "$out" | tail -5 >&2; die "$1: check failed: $c"; }
+  done < <(sed -n 's/^check=//p' "$f")
 }
 
-activate() {  # activate <profile>: link its paths, remember what was there
-  local p=$1 f rec dest src abs stash
+# Saved logins (org.freedesktop.secrets) must stay with KWallet's ksecretd in every profile. Every query has a
+# timeout: when the name is stuck, anything that asks hangs forever (docs/notes/2026-12-09-secrets-service-incident.md).
+secrets_owner() {  # prints the owner's process name, or nothing when nobody answers
+  [ -n "${DOTS_SECRETS_OWNER+x}" ] && { echo "$DOTS_SECRETS_OWNER"; return; }   # tests
+  timeout 3 busctl --user status org.freedesktop.secrets 2>/dev/null | sed -n 's/^Comm=//p'
+}
+secrets_problem() {  # prints what is wrong, nothing when all is well
+  local o; o=$(secrets_owner)
+  [ "$o" = ksecretd ] || { echo "saved logins are served by '${o:-nobody (not answering)}', not KWallet (fix: dots secrets --fix)"; return; }
+  [ -z "${DOTS_SECRETS_OWNER+x}" ] && pgrep -u "$(id -u)" -x gnome-keyring-d >/dev/null \
+    && echo "gnome-keyring is running next to KWallet (fix: dots secrets --fix)"
+  return 0
+}
+secrets_fix() {  # hand the name back to ksecretd: end the other owner by PID, start ksecretd directly
+  local pid o
+  o=$(secrets_owner)
+  pid=$(timeout 3 busctl --user status org.freedesktop.secrets 2>/dev/null | sed -n 's/^PID=//p')
+  [ -n "$pid" ] && [ "$o" != ksecretd ] && kill "$pid" 2>/dev/null
+  pkill -u "$(id -u)" -x gnome-keyring-d 2>/dev/null   # the kernel cuts names to 15 chars; -x never matches us
+  pkill -u "$(id -u)" -x ksecretd 2>/dev/null
+  pkill -u "$(id -u)" -x kwalletd6 2>/dev/null
+  sleep 0.5
+  # Started directly, not by D-Bus activation: that clears an activation that got stuck.
+  systemd-run --user --collect --quiet /usr/bin/ksecretd || return 1
+  sleep 1
+  o=$(secrets_owner)
+  [ "$o" = ksecretd ] || { echo "dots: still not KWallet (owner: ${o:-nobody})" >&2; return 1; }
+  echo "saved logins are back on KWallet; it is locked now, so the next app asks for your password once"
+}
+
+relink() {  # relink <source> <path>: point <path> at <source> in one step (no moment where it is missing)
+  ln -s "$1" "$2.dots-new" && mv -fT "$2.dots-new" "$2"
+}
+
+stop_apps() {  # stop_apps <profile>: end the background apps only that profile starts (stop=<pkill -f pattern>)
+  local pat
+  [ -n "${DOTS_NO_STOP:-}" ] && return 0
+  while IFS= read -r pat; do
+    [ -n "$pat" ] && pkill -u "$(id -u)" -f -- "$pat" 2>/dev/null || true
+  done < <(sed -n 's/^stop=//p' "$(pfile "$1")")
+}
+
+activate() {  # activate <profile>: link its paths, remember what was there. ~/.config/hypr goes last
+  local p=$1 f rec dest src abs stash          # (Hyprland reloads on every change it sees there)
   [ "$p" = "$BASE" ] && return 0
   f=$(pfile "$p"); rec=$S/applied-$p.tsv; stash=$S/stash/$(date +%Y%m%d-%H%M%S)-$p
   : > "$rec.new"
   while IFS=$'\t' read -r dest src; do
     abs=$HOME/$dest
+    mkdir -p "$(dirname "$abs")"
     if [ -L "$abs" ]; then
-      printf '%s\tlink\t%s\t%s\n' "$dest" "$(readlink "$abs")" "$src" >> "$rec.new"; rm "$abs"
+      printf '%s\tlink\t%s\t%s\n' "$dest" "$(readlink "$abs")" "$src" >> "$rec.new"
     elif [ -e "$abs" ]; then
       mkdir -p "$(dirname "$stash/$dest")"; mv "$abs" "$stash/$dest"
       printf '%s\tstash\t%s\t%s\n' "$dest" "$stash/$dest" "$src" >> "$rec.new"
     else
       printf '%s\tabsent\t-\t%s\n' "$dest" "$src" >> "$rec.new"
     fi
-    mkdir -p "$(dirname "$abs")"; ln -s "$src" "$abs"
-  done < <(entries "$f")
+    relink "$src" "$abs"
+  done < <(entries "$f" | awk -F'\t' '$1 == ".config/hypr" { h = $0; next } { print } END { if (h) print h }')
   mv "$rec.new" "$rec"
 }
 
-deactivate() {  # deactivate <profile>: put back what activate found
+DRIFT=""
+deactivate() {  # deactivate <profile>: put back what activate found, in reverse (~/.config/hypr first)
   local p=$1 rec dest kind orig src abs
   [ "$p" = "$BASE" ] && return 0
   rec=$S/applied-$p.tsv
   [ -f "$rec" ] || return 0
   while IFS=$'\t' read -r dest kind orig src; do
     abs=$HOME/$dest
-    if [ -L "$abs" ] && [ "$(readlink "$abs")" = "$src" ]; then
-      rm "$abs"
-    elif [ -e "$abs" ] || [ -L "$abs" ]; then
-      echo "dots: $abs was changed while $p was active; left as it is" >&2
-      [ "$kind" = stash ] && echo "dots:   the original is in $orig" >&2
-      continue
+    if ! { [ -L "$abs" ] && [ "$(readlink "$abs")" = "$src" ]; }; then
+      if [ -e "$abs" ] || [ -L "$abs" ]; then
+        echo "dots: $abs was changed while $p was active; left as it is" >&2
+        [ "$kind" = stash ] && echo "dots:   the original is in $orig" >&2
+        DRIFT=1; continue
+      fi
     fi
     case $kind in
-      link)  ln -s "$orig" "$abs" ;;
-      stash) mv "$orig" "$abs" ;;
+      link)   relink "$orig" "$abs" ;;
+      stash)  rm -f "$abs"; mv "$orig" "$abs" ;;
+      absent) rm -f "$abs" ;;
     esac
   done < <(tac "$rec")
   rm "$rec"
@@ -97,7 +160,7 @@ apply() {  # apply <profile>: from the current profile to <profile>, via the bas
   from=$(current)
   [ "$to" = "$from" ] && return 0
   preflight "$to"
-  deactivate "$from"; echo "$BASE" > "$S/current"
+  deactivate "$from"; echo "$BASE" > "$S/current"; stop_apps "$from"
   activate "$to";     echo "$to" > "$S/current"
   echo "$to" > "$S/just-switched"
   date +%s > "$S/switched-at"
@@ -112,7 +175,8 @@ splash() {  # splash in|out [profile]
   fi
   f=$(pfile "$p")
   command -v qs >/dev/null || return 0
-  DOTS_MODE=$mode DOTS_TITLE=$(title "$p") DOTS_READY=$(key "$f" ready) \
+  DOTS_MODE=$mode DOTS_TITLE=$(title "$p") DOTS_READY=$(key "$f" ready) DOTS_PROFILE=$p DOTS_BASE=$BASE \
+    DOTS_BASE_TITLE=$(title "$BASE") DOTS_BIN=$Y/bin/dots \
     setsid -f qs -p "$Y/shell/switcher/shell.qml" >/dev/null 2>&1 &
 }
 
@@ -125,6 +189,11 @@ in_loop() {  # is a yomichi-session loop running for this login?
 exit_hyprland() {
   [ -n "${DOTS_NO_EXIT:-}" ] && return 0
   hyprctl dispatch 'hl.dsp.exit()' >/dev/null
+}
+
+say() {  # say <message>: stderr, plus a notification when run from a key bind
+  echo "dots: $*" >&2
+  [ -z "${DOTS_NO_NOTIFY:-}" ] && command -v notify-send >/dev/null && notify-send -a dots "dots" "$*" 2>/dev/null || true
 }
 
 cmd=${1:-status}; shift || true
@@ -145,35 +214,52 @@ case $cmd in
     to=$1; mode=${2:-}
     pfile "$to" >/dev/null
     if [ "$to" = "$(current)" ]; then echo "already on $to"; exit 0; fi
-    preflight "$to"
+    if ! err=$(preflight "$to" 2>&1); then   # refused: nothing changed. Say why, also when run from a key bind
+      echo "$err" >&2; say "not switching to $(title "$to"): $(tail -1 <<<"$err" | sed 's/^dots: //')"; exit 1
+    fi
     case $mode in
-      --now) apply "$to"; echo "linked $to (restart Hyprland to use it)" ;;
+      --now)
+        apply "$to"
+        [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && [ -z "${DOTS_NO_EXIT:-}" ] && hyprctl reload >/dev/null 2>&1
+        echo "linked $to (Hyprland reloaded; log out and back in for a clean start)" ;;
       --relogin)
         apply "$to"; splash out "$to"; sleep 1; exit_hyprland ;;
       "")
-        if ! in_loop; then  # no loop (greeter not synced yet): apply now and log out instead
-          echo "dots: no yomichi-session loop; applying $to and logging out (log back in to land in it)" >&2
-          apply "$to"; splash out "$to"; sleep 1; exit_hyprland; exit 0
+        if ! in_loop; then  # never log out on our own: that is how a broken login screen became a lockout
+          say "can't switch to $(title "$to") from this session: it wasn't started by the login screen's session loop. Log out and back in once, or run: dots switch $to --relogin"
+          exit 1
         fi
         echo "$to" > "$S/pending"
         splash out "$to"; sleep "${DOTS_SPLASH_WAIT:-0.8}"
         exit_hyprland ;;
       *) die "unknown option $mode" ;;
-    esac ;;
+    esac
+    [ -z "$DRIFT" ] || exit 3 ;;
+  check)
+    [ $# -ge 1 ] || die "usage: dots check <profile>"
+    preflight "$1"; echo "$1: ready to switch" ;;
+  confirm)
+    rm -f "$S/switched-at" "$S/just-switched"
+    p=$(secrets_problem); [ -z "$p" ] || say "$(title "$(current)") is up, but $p" ;;
+  secrets)
+    if [ "${1:-}" = --fix ]; then secrets_fix; exit; fi
+    p=$(secrets_problem); [ -z "$p" ] && echo "saved logins: KWallet (ksecretd)" || { echo "dots: $p" >&2; exit 1; } ;;
   apply-pending)
     [ -f "$S/pending" ] || exit 0
     to=$(cat "$S/pending"); rm -f "$S/pending"
-    apply "$to" ;;
+    apply "$to"
+    [ -z "$DRIFT" ] || exit 3 ;;
   fallback)  # used by yomichi-session after a crash right after a switch
     p=$(current); [ "$p" = "$BASE" ] && exit 0
-    deactivate "$p"; echo "$BASE" > "$S/current"; rm -f "$S/just-switched" "$S/switched-at"
-    echo "dots: $p crashed right after the switch; back on $BASE" >&2 ;;
+    deactivate "$p"; echo "$BASE" > "$S/current"; stop_apps "$p"; rm -f "$S/just-switched" "$S/switched-at"
+    echo "dots: $p failed right after the switch; back on $BASE" >&2
+    [ -z "$DRIFT" ] || exit 3 ;;
   splash) splash "${1:-in}" "${2:-}" ;;
   install)
     [ $# -ge 1 ] || die "usage: dots install <profile>"
     pfile "$1" >/dev/null
     [ -x "$PROFILES/$1.install" ] || die "$1 has nothing to install"
     "$PROFILES/$1.install" ;;
-  -h|--help|help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command $cmd (dots help)" ;;
 esac

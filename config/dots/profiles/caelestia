@@ -4,6 +4,16 @@
 name=Caelestia
 requires=caelestia qs foot
 ready=^caelestia-
+# Run before every switch here; each must pass or nothing changes (dots check caelestia runs them alone).
+check=$YOMICHI/config/dots/caelestia/check-shell.sh
+check=$YOMICHI/config/dots/caelestia/check-execs.sh
+# Ended when you leave Caelestia (pkill -f patterns): what its Hyprland starts that outlives Hyprland.
+# Never a secret service (gnome-keyring): killing the owner of org.freedesktop.secrets leaves every app hanging
+# (docs/notes/2026-12-09-secrets-service-incident.md); check-execs.sh makes sure Caelestia never starts one.
+stop=qs -c caelestia
+stop=gammastep
+stop=geoclue-2.0/demos/agent
+stop=polkit-gnome-authentication-agent-1
 .config/hypr                   $DOTS_HOME/caelestia/hypr
 .config/fish                   $DOTS_HOME/caelestia/fish
 .config/foot                   $DOTS_HOME/caelestia/foot
