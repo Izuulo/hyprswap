@@ -108,6 +108,14 @@ check '[ $rc -ne 0 ]' "switch refused while nobody answers for secrets"
 DOTS_SECRETS_OWNER= dots secrets >/dev/null 2>&1; rc=$?
 check '[ $rc -ne 0 ]' "dots secrets reports a missing owner"
 check 'dots secrets >/dev/null 2>&1' "dots secrets passes with ksecretd"
+# Between two Hyprland runs ksecretd is gone (it exits with the compositor), so nobody answering is normal there.
+setup
+put_pending() { mkdir -p "$(S)"; printf '%s\n' "$1" > "$(S)/pending"; }
+put_pending other; DOTS_SECRETS_OWNER= dots apply-pending >/dev/null 2>&1; rc=$?
+check '[ $rc -eq 0 ] && [ "$(readlink "$HOME/.config/hypr")" != "$T/repo/hypr" ]' "apply-pending switches while nobody answers for secrets (between runs)"
+setup
+put_pending other; DOTS_SECRETS_OWNER=gnome-keyring-d dots apply-pending >/dev/null 2>&1; rc=$?
+check '[ $rc -ne 0 ] && [ "$(readlink "$HOME/.config/hypr")" = "$T/repo/hypr" ]' "apply-pending still refuses while gnome-keyring serves secrets"
 
 # --- refusals change nothing ---
 setup
