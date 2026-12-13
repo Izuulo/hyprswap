@@ -139,11 +139,23 @@ check '[ $rc -ne 0 ]' "switch refused while nobody answers for secrets"
 KIGAE_SECRETS_OWNER= kigae secrets >/dev/null 2>&1; rc=$?
 check '[ $rc -ne 0 ]' "kigae secrets reports a missing owner"
 check 'kigae secrets >/dev/null 2>&1' "kigae secrets passes with ksecretd"
+# Nobody answering usually means ksecretd exited with the last Hyprland and nothing asked for it since: the check
+# starts the service (D-Bus activation) and judges whoever comes up. KIGAE_SECRETS_STARTS stubs who that is.
+KIGAE_SECRETS_OWNER= KIGAE_SECRETS_STARTS=ksecretd kigae switch other --now >/dev/null 2>&1; rc=$?
+check '[ $rc -eq 0 ] && [ "$(readlink "$HOME/.config/hypr")" != "$T/repo/hypr" ]' "switch goes ahead once starting the service brings up ksecretd"
+check '[ "$(KIGAE_SECRETS_OWNER= KIGAE_SECRETS_STARTS=ksecretd kigae secrets 2>&1)" = "saved logins: ksecretd" ]' "kigae secrets starts ksecretd when nobody answers"
+KIGAE_SECRETS_OWNER= KIGAE_SECRETS_STARTS=gnome-keyring-d kigae secrets >/dev/null 2>&1; rc=$?
+check '[ $rc -ne 0 ]' "starting the service still refuses when gnome-keyring comes up"
+out=$(KIGAE_SECRETS_OWNER= KIGAE_SECRETS_STARTS= kigae secrets 2>&1); rc=$?
+check '[ $rc -ne 0 ] && [[ $out == *"nobody (not answering)"* ]]' "still refused when the start brings up nobody"
 # Between two Hyprland runs ksecretd is gone (it exits with the compositor), so nobody answering is normal there.
 setup
 put_pending() { mkdir -p "$(S)"; printf '%s\n' "$1" > "$(S)/pending"; }
 put_pending other; KIGAE_SECRETS_OWNER= kigae apply-pending >/dev/null 2>&1; rc=$?
 check '[ $rc -eq 0 ] && [ "$(readlink "$HOME/.config/hypr")" != "$T/repo/hypr" ]' "apply-pending switches while nobody answers for secrets (between runs)"
+setup
+put_pending other; KIGAE_SECRETS_OWNER= KIGAE_SECRETS_STARTS=gnome-keyring-d kigae apply-pending >/dev/null 2>&1; rc=$?
+check '[ $rc -eq 0 ]' "apply-pending doesn't start the service between runs (no compositor for ksecretd)"
 setup
 put_pending other; KIGAE_SECRETS_OWNER=gnome-keyring-d kigae apply-pending >/dev/null 2>&1; rc=$?
 check '[ $rc -ne 0 ] && [ "$(readlink "$HOME/.config/hypr")" = "$T/repo/hypr" ]' "apply-pending still refuses while gnome-keyring serves secrets"

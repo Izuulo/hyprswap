@@ -7,12 +7,22 @@ secrets_owner() {  # prints the owner's process name, or nothing when nobody ans
   [ -n "${KIGAE_SECRETS_OWNER+x}" ] && { echo "$KIGAE_SECRETS_OWNER"; return; }   # tests
   timeout 3 busctl --user status org.freedesktop.secrets 2>/dev/null | sed -n 's/^Comm=//p'
 }
+# ksecretd exits with every Hyprland ("The Wayland connection broke") and comes back only when an app asks for a
+# saved login, so a switch soon after a Hyprland restart can find nobody there. Ask D-Bus to start the service (what
+# the first app would do), then look again: whatever the service files start is judged like any other owner.
+secrets_start_owner() {  # starts the service, prints the owner afterwards (nothing when nobody came up)
+  [ -n "${KIGAE_SECRETS_OWNER+x}" ] && { echo "${KIGAE_SECRETS_STARTS:-}"; return; }   # tests
+  timeout 5 busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus \
+    StartServiceByName su org.freedesktop.secrets 0 >/dev/null 2>&1
+  secrets_owner
+}
 secrets_problem() {  # prints what is wrong, nothing when all is well (or the check is off)
   [ -n "$SECRETS_WANT" ] || return 0
   local o; o=$(secrets_owner)
   # Between two Hyprland runs (apply-pending) ksecretd has just exited with the compositor ("The Wayland connection
   # broke"), so nobody answering is expected there; another owner (gnome-keyring) is still refused.
   [ -z "$o" ] && [ -n "${BETWEEN_RUNS:-}" ] && return 0
+  [ -n "$o" ] || o=$(secrets_start_owner)
   [ "$o" = "$SECRETS_WANT" ] || { echo "saved logins are served by '${o:-nobody (not answering)}', not $SECRETS_WANT (fix: kigae secrets --fix)"; return; }
   [ "$SECRETS_WANT" = ksecretd ] && [ -z "${KIGAE_SECRETS_OWNER+x}" ] && pgrep -u "$(id -u)" -x gnome-keyring-d >/dev/null \
     && echo "gnome-keyring is running next to KWallet (fix: kigae secrets --fix)"
