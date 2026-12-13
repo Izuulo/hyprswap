@@ -1,37 +1,37 @@
 #!/usr/bin/env bash
-# dots: switch the whole desktop between profiles (your setup, caelestia, ...).
-#   dots init [--base <name>]         first run: write ~/.config/dots/config, take a manifest and a backup of
+# kigae: switch the whole desktop between profiles (your setup, caelestia, ...).
+#   kigae init [--base <name>]        first run: write ~/.config/kigae/config, take a manifest and a backup of
 #                                     every path the profiles can take over (your setup as it is now)
-#   dots list                         profiles, * = current
-#   dots status [--name|--base]       current profile, what it has linked, and any unfinished switch
-#   dots switch <profile>             "Switching to ..." overlay, then Hyprland restarts with that profile
-#                                     (needs the yomichi-session loop, which the greeter starts; refused without it)
-#   dots switch <profile> --relogin   apply now and log out; log back in to land in it
-#   dots switch <profile> --now       only relink the configs and reload Hyprland, no overlay, no restart
+#   kigae list                        profiles, * = current
+#   kigae status [--name|--base]      current profile, what it has linked, and any unfinished switch
+#   kigae switch <profile>            "Switching to ..." overlay, then Hyprland restarts with that profile
+#                                     (needs the kigae-session loop, which the greeter starts; refused without it)
+#   kigae switch <profile> --relogin  apply now and log out; log back in to land in it
+#   kigae switch <profile> --now      only relink the configs and reload Hyprland, no overlay, no restart
 #                                     (for repairs: the old profile's apps keep running, and may write into the
 #                                     new profile's folders, e.g. Caelestia's scheme into ~/.config/hypr/scheme)
-#   dots switch <profile> --dry-run   say what the switch would do, change nothing (non-zero: it would be refused)
+#   kigae switch <profile> --dry-run  say what the switch would do, change nothing (non-zero: it would be refused)
 #                                     From a terminal, a switch shows this plan and asks first; --yes skips that.
-#   dots plan <profile> [--raw]       the same plan (--raw: one tab-separated line per step)
-#   dots check <profile>              run the checks a switch runs first, change nothing
-#   dots verify                       on your setup: list what differs from the latest manifest
-#   dots restore-backup <file> [--yes]  last resort: put the paths in a backup back (shows them and asks first)
-#   dots repair                       finish undoing a switch that was interrupted or failed half way (back to the base)
-#   dots forget <profile> [--yes]     stop tracking a profile whose paths something else has relinked since
+#   kigae plan <profile> [--raw]      the same plan (--raw: one tab-separated line per step)
+#   kigae check <profile>             run the checks a switch runs first, change nothing
+#   kigae verify                      on your setup: list what differs from the latest manifest
+#   kigae restore-backup <file> [--yes]  last resort: put the paths in a backup back (shows them and asks first)
+#   kigae repair                      finish undoing a switch that was interrupted or failed half way (back to the base)
+#   kigae forget <profile> [--yes]    stop tracking a profile whose paths something else has relinked since
 #                                     (changes nothing on disk; the stash and the old record are kept)
-#   dots confirm                      the new profile came up: stop treating the switch as tentative
-#   dots secrets [--fix]              who serves saved logins (must be KWallet's ksecretd); --fix hands it back
-#   dots install <profile> [args]     fetch what a profile needs (runs profiles/<name>.install [args];
+#   kigae confirm                     the new profile came up: stop treating the switch as tentative
+#   kigae secrets [--fix]             who serves saved logins (must be KWallet's ksecretd); --fix hands it back
+#   kigae install <profile> [args]    fetch what a profile needs (runs profiles/<name>.install [args];
 #                                     caelestia: --rebuild-qs rebuilds its private Quickshell)
-#   dots splash in|out [<profile>]    the overlay ("in" shows only right after a switch)
-#   dots apply-pending                used by yomichi-session between two Hyprland runs
+#   kigae splash in|out [<profile>]   the overlay ("in" shows only right after a switch)
+#   kigae apply-pending               used by kigae-session between two Hyprland runs
 #
-# A profile is a file in config/dots/profiles/: key=value lines (name, requires, ready, check, stop) and
+# A profile is a file in ~/.config/kigae/profiles/: key=value lines (name, requires, ready, check, stop) and
 # "<path under $HOME>  <source>" lines. The base is your own setup: it owns no paths, switching to it undoes the
-# active profile, and recovery always lands on it. It is named in ~/.config/dots/config (base=<name>); without one,
-# it is `yomichi` when a pathless profile of that name exists (installs from before `dots init`), else `home` ("Your setup").
-# Paths must be under ~/.config/ or ~/.local/share/, must not overlap each other, dots' state or config, the repo or
-# $DOTS_HOME, and are never written through a symlinked folder; sources must be inside the repo or $DOTS_HOME.
+# active profile, and recovery always lands on it. It is named in ~/.config/kigae/config (base=<name>); without one,
+# it is `home` ("Your setup").
+# Paths must be under ~/.config/ or ~/.local/share/, must not overlap each other, kigae's state or config, the repo or
+# $KIGAE_HOME, and are never written through a symlinked folder; sources must be inside the repo or $KIGAE_HOME.
 #
 # How a switch stays undoable: `plan` alone decides the steps (create a folder, put an original aside, link, put
 # back) from what is on disk; activate/deactivate only carry out its lines, so `--dry-run` shows exactly what runs.
@@ -39,34 +39,33 @@
 # where the original went, the link's source), then made. Originals that are real files or folders are moved (never
 # copied or deleted) into stash/. Every step is a single rename, and undoing a record is idempotent: it works whether
 # the step it describes happened or not. While a switch runs, `txn` exists; if it is still there later (crash, kill,
-# power cut, an error), the next dots run puts everything back to the base first, as does the session loop before
+# power cut, an error), the next kigae run puts everything back to the base first, as does the session loop before
 # it starts Hyprland. One lock serializes all runs. Before a profile's first switch, its paths are backed up (tar)
-# next to a manifest of your setup in backups/, for `dots verify` and `dots restore-backup`.
-# Spec: docs/specs/2026-12-08-dots-switch-design.md, docs/specs/2026-12-09-dots-for-everyone-design.md
+# next to a manifest of your setup in backups/, for `kigae verify` and `kigae restore-backup`.
 set -euo pipefail
 umask 022
 
-Y=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
-PROFILES=${DOTS_PROFILES:-$Y/config/dots/profiles}
-export DOTS_HOME=${DOTS_HOME:-$HOME/.local/share/dots} YOMICHI=$Y
-S=${XDG_STATE_HOME:-$HOME/.local/state}/yomichi/dots
-CONFD=${XDG_CONFIG_HOME:-$HOME/.config}/dots
+K=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+export KIGAE_HOME=${KIGAE_HOME:-$HOME/.local/share/kigae}
+S=${XDG_STATE_HOME:-$HOME/.local/state}/kigae
+CONFD=${XDG_CONFIG_HOME:-$HOME/.config}/kigae
+PROFILES=${KIGAE_PROFILES:-$CONFD/profiles}
 BASE=""
 DRIFT="" LOCKED="" FAULT_N=0 H="" DRY="" OUTCOME=""
 declare -A VIEW=()
 
-die()  { echo "dots: $*" >&2; exit 1; }
-warn() { echo "dots: $*" >&2; }
+die()  { echo "kigae: $*" >&2; exit 1; }
+warn() { echo "kigae: $*" >&2; }
 log()  { echo "$(date '+%F %T') $*" >> "$S/history.log" 2>/dev/null || true; }
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
 under() { [ "$1" = "$2" ] || [[ $1 == "$2"/* ]]; }             # under <path> <dir>: <path> is <dir> or inside it
 overlaps() { under "$1" "$2" || under "$2" "$1"; }
 tl() { local s=$1; [[ $s == "$H"/* ]] && s="~/${s#"$H"/}"; [[ $s == "$HOME"/* ]] && s="~/${s#"$HOME"/}"; echo "$s"; }
-trace() { [ -z "${DOTS_TRACE:-}" ] || printf '%s\n' "$1" >> "$DOTS_TRACE"; }   # tests: the plan lines carried out
-yes_given() { [ "${DOTS_YES:-}" = 1 ]; }
+trace() { [ -z "${KIGAE_TRACE:-}" ] || printf '%s\n' "$1" >> "$KIGAE_TRACE"; }   # tests: the plan lines carried out
+yes_given() { [ "${KIGAE_YES:-}" = 1 ]; }
 
 home_ok() {  # refuse to run where a mistake would land outside a normal user's home
-  [ "$(id -u)" -ne 0 ] || die "don't run dots as root: it would leave root-owned files in your home"
+  [ "$(id -u)" -ne 0 ] || die "don't run kigae as root: it would leave root-owned files in your home"
   [[ ${HOME:-} == /?* ]] && [ -d "$HOME" ] || die "HOME ('${HOME:-}') is not a usable home folder"
   H=$(cd "$HOME" && pwd -P)
   [ "$H" != / ] || die "HOME is /; refusing"
@@ -79,7 +78,7 @@ pfile() {  # the profile's file; the base needs none (it owns no paths), so it m
   pname_ok "$1" || die "'$1' is not a profile name"
   if [ -f "$PROFILES/$1" ]; then echo "$PROFILES/$1"
   elif [ "$1" = "$BASE" ]; then echo /dev/null
-  else die "no profile '$1' (dots list)"; fi
+  else die "no profile '$1' (kigae list)"; fi
 }
 title() {
   local t=""
@@ -88,12 +87,10 @@ title() {
   echo "${t:-$1}"
 }
 
-load_config() {  # BASE from ~/.config/dots/config (base=<name>)
+load_config() {  # BASE from ~/.config/kigae/config (base=<name>)
   local b=""
   [ -f "$CONFD/config" ] && b=$(key "$CONFD/config" base)
-  if [ -z "$b" ]; then   # no config yet: yomichi when it is a pathless (base) profile, as on installs from before init
-    if [ -f "$PROFILES/yomichi" ] && [ -z "$(entries "$PROFILES/yomichi")" ]; then b=yomichi; else b=home; fi
-  fi
+  [ -n "$b" ] || b=home   # no config yet: the base is "home" (Your setup)
   pname_ok "$b" || die "base=$b in $CONFD/config is not a profile name"
   if [ -f "$PROFILES/$b" ] && [ -n "$(entries "$PROFILES/$b")" ]; then
     die "base=$b in $CONFD/config: that profile owns paths, so it can't be your own setup (fix the config)"
@@ -101,11 +98,11 @@ load_config() {  # BASE from ~/.config/dots/config (base=<name>)
   BASE=$b
 }
 
-entries() {  # entries <file>: "<dest>\t<source>" with $HOME/$DOTS_HOME/$YOMICHI expanded
+entries() {  # entries <file>: "<dest>\t<source>" with $HOME and $KIGAE_HOME expanded
   local f=$1 dest src
   while read -r dest src; do
     case $dest in ''|\#*|*=*) continue ;; esac
-    src=${src//\$DOTS_HOME/$DOTS_HOME}; src=${src//\$YOMICHI/$YOMICHI}; src=${src//\$HOME/$HOME}
+    src=${src//\$KIGAE_HOME/$KIGAE_HOME}; src=${src//\$HOME/$HOME}
     printf '%s\t%s\n' "$dest" "$src"
   done < "$f"
 }
@@ -116,7 +113,7 @@ dest_problem() {  # dest_problem <dest>: says why <dest> can't be a profile path
   case $d in */|*//*|*$'\t'*|*$'\n'*) echo "'$d' is not a clean relative path"; return ;; esac
   [[ $d == .config/?* || $d == .local/share/?* ]] || { echo "'$d' is not under .config/ or .local/share/"; return; }
   case /$d/ in */../*|*/./*) echo "'$d' has a . or .. part"; return ;; esac
-  for r in "$(realpath -m -- "$S")" "$(realpath -m -- "$CONFD")" "$(realpath -m -- "$DOTS_HOME")" "$(realpath -m -- "$Y")"; do
+  for r in "$(realpath -m -- "$S")" "$(realpath -m -- "$CONFD")" "$(realpath -m -- "$KIGAE_HOME")" "$(realpath -m -- "$K")"; do
     overlaps "$H/$d" "$r" && { echo "'$d' overlaps $r"; return; }
   done
   return 0
@@ -128,8 +125,8 @@ src_problem() {  # src_problem <source>: says why <source> can't be linked to
   [[ $s != *$'\t'* && $s != *$'\n'* ]] || { echo "source '$s' has a tab or newline"; return; }
   [ -e "$s" ] || { echo "$s is missing"; return; }
   r=$(realpath -e -- "$s")
-  under "$r" "$(realpath -m -- "$DOTS_HOME")" || under "$r" "$(realpath -m -- "$Y")" \
-    || { echo "source $s is outside $DOTS_HOME and $Y"; return; }
+  under "$r" "$(realpath -m -- "$KIGAE_HOME")" || under "$r" "$(realpath -m -- "$K")" \
+    || { echo "source $s is outside $KIGAE_HOME and $K"; return; }
   return 0
 }
 
@@ -140,7 +137,7 @@ validate() {  # validate <profile>: every path and source line is safe to act on
   while IFS=$'\t' read -r dest src; do
     why=$(dest_problem "$dest"); [ -z "$why" ] || die "$p: $why"
     [ -n "$src" ] || die "$p: '$dest' has no source"
-    why=$(src_problem "$src"); [ -z "$why" ] || die "$p: $why (try: dots install $p)"
+    why=$(src_problem "$src"); [ -z "$why" ] || die "$p: $why (try: kigae install $p)"
     for e in "${seen[@]}"; do overlaps "$H/$dest" "$H/$e" && die "$p: '$dest' and '$e' overlap (the same path, or one inside the other)"; done
     seen+=("$dest")
   done < <(entries "$f")
@@ -183,17 +180,17 @@ preflight() {  # preflight <profile>: refuse before touching anything (DRY: crea
   f=$(pfile "$p") || exit 1
   validate "$p"
   for c in $(key "$f" requires); do command -v "$c" >/dev/null || missing+=" $c"; done
-  [ -z "$missing" ] || die "$p needs:$missing (try: dots install $p)"
+  [ -z "$missing" ] || die "$p needs:$missing (try: kigae install $p)"
   [ -n "$DRY" ] || mkdir -p "$S/stash" 2>/dev/null || true
   [ -w "$S" ] && { [ ! -e "$S/stash" ] || [ -w "$S/stash" ]; } || die "the state folder $S is not writable"
   while IFS=$'\t' read -r dest src; do
     abs=$(target "$dest") || die "$p: refusing to touch ~/$dest"
     why=$(move_problem "$abs"); [ -z "$why" ] || die "$p: $why"
     if [ -L "$abs" ] && [ "$(readlink -- "$abs")" = "$src" ] && [ "$(current)" != "$p" ]; then
-      die "$p: $abs already points at $src, but dots has no record of linking it, so it can't know what was there before. Put the original back by hand (see $S/history.log and $S/stash)"
+      die "$p: $abs already points at $src, but kigae has no record of linking it, so it can't know what was there before. Put the original back by hand (see $S/history.log and $S/stash)"
     fi
   done < <(entries "$f")
-  [ -n "${DOTS_NO_CHECKS:-}" ] && return 0
+  [ -n "${KIGAE_NO_CHECKS:-}" ] && return 0
   [ "$p" = "$BASE" ] && return 0   # the way back to the base is never blocked by the checks below
   out=$(secrets_problem); [ -z "$out" ] || die "not switching while $out"
   # The profile's Hyprland config must parse, read through its links in a throwaway $HOME.
@@ -207,14 +204,14 @@ preflight() {  # preflight <profile>: refuse before touching anything (DRY: crea
   # check=<command> lines: each must exit 0 (e.g. the profile's shell starts with the installed Quickshell).
   while IFS= read -r c; do
     [ -n "$c" ] || continue
-    out=$(YOMICHI=$Y DOTS_HOME=$DOTS_HOME sh -c "$c" 2>&1 9>&-) || { echo "$out" | tail -5 >&2; die "$p: check failed: $c"; }
+    out=$(KIGAE_HOME=$KIGAE_HOME sh -c "$c" 2>&1 9>&-) || { echo "$out" | tail -5 >&2; die "$p: check failed: $c"; }
   done < <(sed -n 's/^check=//p' "$f")
 }
 
 # Saved logins (org.freedesktop.secrets) must stay with KWallet's ksecretd in every profile. Every query has a
 # timeout: when the name is stuck, anything that asks hangs forever (docs/notes/2026-12-09-secrets-service-incident.md).
 secrets_owner() {  # prints the owner's process name, or nothing when nobody answers
-  [ -n "${DOTS_SECRETS_OWNER+x}" ] && { echo "$DOTS_SECRETS_OWNER"; return; }   # tests
+  [ -n "${KIGAE_SECRETS_OWNER+x}" ] && { echo "$KIGAE_SECRETS_OWNER"; return; }   # tests
   timeout 3 busctl --user status org.freedesktop.secrets 2>/dev/null | sed -n 's/^Comm=//p'
 }
 secrets_problem() {  # prints what is wrong, nothing when all is well
@@ -222,9 +219,9 @@ secrets_problem() {  # prints what is wrong, nothing when all is well
   # Between two Hyprland runs (apply-pending) ksecretd has just exited with the compositor ("The Wayland connection
   # broke"), so nobody answering is expected there; another owner (gnome-keyring) is still refused.
   [ -z "$o" ] && [ -n "${BETWEEN_RUNS:-}" ] && return 0
-  [ "$o" = ksecretd ] || { echo "saved logins are served by '${o:-nobody (not answering)}', not KWallet (fix: dots secrets --fix)"; return; }
-  [ -z "${DOTS_SECRETS_OWNER+x}" ] && pgrep -u "$(id -u)" -x gnome-keyring-d >/dev/null \
-    && echo "gnome-keyring is running next to KWallet (fix: dots secrets --fix)"
+  [ "$o" = ksecretd ] || { echo "saved logins are served by '${o:-nobody (not answering)}', not KWallet (fix: kigae secrets --fix)"; return; }
+  [ -z "${KIGAE_SECRETS_OWNER+x}" ] && pgrep -u "$(id -u)" -x gnome-keyring-d >/dev/null \
+    && echo "gnome-keyring is running next to KWallet (fix: kigae secrets --fix)"
   return 0
 }
 secrets_fix() {  # hand the name back to ksecretd: end the other owner by PID, start ksecretd directly
@@ -240,7 +237,7 @@ secrets_fix() {  # hand the name back to ksecretd: end the other owner by PID, s
   systemd-run --user --collect --quiet /usr/bin/ksecretd || return 1
   sleep 1
   o=$(secrets_owner)
-  [ "$o" = ksecretd ] || { echo "dots: still not KWallet (owner: ${o:-nobody})" >&2; return 1; }
+  [ "$o" = ksecretd ] || { echo "kigae: still not KWallet (owner: ${o:-nobody})" >&2; return 1; }
   echo "saved logins are back on KWallet; it is locked now, so the next app asks for your password once"
 }
 
@@ -250,10 +247,10 @@ applied() { local f; for f in "$S"/applied-*.tsv; do [ -e "$f" ] || continue; f=
 current() { local a; a=$(applied | head -1); echo "${a:-$BASE}"; }   # the profile whose record exists, else the base
 unfinished() { [ -e "$S/txn" ] || [ "$(applied | wc -l)" -gt 1 ]; }
 
-lock() {  # one dots run at a time changes anything (a double key press, the overlay's watchdog, the session loop)
+lock() {  # one kigae run at a time changes anything (a double key press, the overlay's watchdog, the session loop)
   [ -z "$LOCKED" ] || return 0
   mkdir -p "$S" && exec 9>>"$S/lock" || die "can't open $S/lock"
-  flock -w "${DOTS_LOCK_WAIT:-60}" 9 || die "another dots run is still busy (waited ${DOTS_LOCK_WAIT:-60} s)"
+  flock -w "${KIGAE_LOCK_WAIT:-60}" 9 || die "another kigae run is still busy (waited ${KIGAE_LOCK_WAIT:-60} s)"
   LOCKED=1
 }
 unlock() { exec 9>&-; LOCKED=""; }
@@ -265,11 +262,11 @@ on_signal() {  # SIGINT/TERM/HUP while switching: put everything back before goi
 }
 trap on_signal INT TERM HUP
 
-fault() {  # a numbered step where tests inject trouble: DOTS_FAULT=fail@N | kill@N | term@N | slow
-  [ -n "${DOTS_FAULT:-}" ] || return 0
+fault() {  # a numbered step where tests inject trouble: KIGAE_FAULT=fail@N | kill@N | term@N | slow
+  [ -n "${KIGAE_FAULT:-}" ] || return 0
   FAULT_N=$((FAULT_N + 1))
-  case ,$DOTS_FAULT, in *,slow,*) sleep 0.05 ;; esac
-  case ,$DOTS_FAULT, in
+  case ,$KIGAE_FAULT, in *,slow,*) sleep 0.05 ;; esac
+  case ,$KIGAE_FAULT, in
     *,fail@$FAULT_N,*) warn "injected failure at step $FAULT_N"; return 1 ;;
     *,kill@$FAULT_N,*) kill -KILL $$ ;;
     *,term@$FAULT_N,*) kill -TERM $$ ;;
@@ -286,7 +283,7 @@ fault() {  # a numbered step where tests inject trouble: DOTS_FAULT=fail@N | kil
 #                                                   headings and notes, for people
 # The planners read the disk as it will be after the lines before them (VIEW), so the dry run of a switch from one
 # profile to another also gets the second half right. activate/deactivate carry out nothing but these lines and,
-# with DOTS_TRACE=<file>, log each one they carried out in the same format (the tests compare the two).
+# with KIGAE_TRACE=<file>, log each one they carried out in the same format (the tests compare the two).
 disk_st() {  # disk_st <abs>: absent | dir | file | link<TAB><target>
   if [ -L "$1" ]; then printf 'link\t%s\n' "$(readlink -- "$1")"
   elif [ -d "$1" ]; then echo dir
@@ -323,7 +320,10 @@ declare -A CLEANED=()
 view_empty() {  # view_empty <rel>: the folder will be empty (leftover temp links next to restored paths don't count)
   local d=$1 e k
   while IFS= read -r e; do
-    if [ -L "$H/$d/$e" ] && [[ $e == *.dots-tmp.?????? || $e == *.dots-new ]] && [ -n "${CLEANED[$d/${e%.dots-*}]+x}" ]; then continue; fi
+    if [ -L "$H/$d/$e" ] && [[ $e == *.kigae-tmp.?????? || $e == *.dots-tmp.?????? || $e == *.dots-new ]]; then
+      k=${e%.kigae-tmp.*}; k=${k%.dots-*}
+      [ -n "${CLEANED[$d/$k]+x}" ] && continue
+    fi
     [ "$(vst "$d/$e")" = absent ] || return 1
   done < <(ls -A -- "$H/$d" 2>/dev/null)
   for k in "${!VIEW[@]}"; do [[ $k == "$d"/* ]] && [ "${VIEW[$k]}" != absent ] && return 1; done
@@ -459,7 +459,7 @@ show_plan() {  # show_plan <profile> <raw> [checked]: print the plan; 1 when the
   local to=$1 raw=$2 err pl rc=0
   if [ "$to" = "$(current)" ] && ! unfinished; then pl=$(printf 'same\t%s' "$to")
   elif [ "${3:-}" != checked ] && ! err=$(DRY=1 preflight "$to" 2>&1); then
-    pl=$(printf 'refuse\t%s' "$(tail -1 <<<"$err" | sed 's/^dots: //')"); rc=1
+    pl=$(printf 'refuse\t%s' "$(tail -1 <<<"$err" | sed 's/^kigae: //')"); rc=1
   else
     pl=$(plan_switch "$to") || rc=1
     grep -q $'\tfail$' <<<"$pl" && rc=1
@@ -472,12 +472,12 @@ show_plan() {  # show_plan <profile> <raw> [checked]: print the plan; 1 when the
 relink() {  # relink <target> <path>: point <path> at <target> in one rename (never a moment without it)
   local t
   if [ -e "$2" ] && [ ! -L "$2" ]; then warn "$2 is a real file or folder; not replacing it"; return 1; fi
-  t=$(mktemp -u "$2.dots-tmp.XXXXXX")
+  t=$(mktemp -u "$2.kigae-tmp.XXXXXX")
   ln -sT -- "$1" "$t" || return 1
   mv -fT -- "$t" "$2" || { rm -f -- "$t"; return 1; }
 }
 clean_tmp() {  # clean_tmp <abs>: remove temporary links a killed run left next to <abs> (only links, never data)
-  local t; for t in "$1".dots-tmp.?????? "$1".dots-new; do [ -L "$t" ] && rm -f -- "$t"; done; return 0
+  local t; for t in "$1".kigae-tmp.?????? "$1".dots-tmp.?????? "$1".dots-new; do [ -L "$t" ] && rm -f -- "$t"; done; return 0
 }
 wal() {  # wal <record> <dest> <kind> <orig> <src>: append a step, on disk before the step is made
   printf '%s\t%s\t%s\t%s\n' "$2" "$3" "$4" "$5" >> "$1" || return 1
@@ -555,7 +555,7 @@ restore_entry() {  # restore_entry <dest> <kind> <orig> <src>: 0 restored (or no
       stash)
         exists "$orig" || { OUTCOME=fail; warn "$abs: its original ($orig) is gone from the stash; leaving the link"; return 1; }
         OUTCOME=unstash
-        aside=$(mktemp -u "$abs.dots-tmp.XXXXXX")
+        aside=$(mktemp -u "$abs.kigae-tmp.XXXXXX")
         mv -T -- "$abs" "$aside" || return 1
         fault || return 1
         mv -T -- "$orig" "$abs" || { mv -T -- "$aside" "$abs"; return 1; }
@@ -599,14 +599,14 @@ deactivate() {  # deactivate <profile>: carry out plan_leave's lines. 0 done, 1 
   done <<<"$pl"
   if [ ${#left[@]} -gt 0 ]; then
     t=$(mktemp "$rec.XXXXXX") && printf '%s\n' "${left[@]}" | tac > "$t" && mv -f -- "$t" "$rec"
-    warn "couldn't restore ${#left[@]} path(s) of $p; they stay recorded in $rec. Fix the cause, then run: dots repair"
+    warn "couldn't restore ${#left[@]} path(s) of $p; they stay recorded in $rec. Fix the cause, then run: kigae repair"
     return 1
   fi
   rm -f -- "$rec"
   prune_stash
 }
 
-prune_stash() {  # prune_stash [<orig>]: remove the empty folders dots made in the stash (the ones on the way to
+prune_stash() {  # prune_stash [<orig>]: remove the empty folders kigae made in the stash (the ones on the way to
   # <orig>, and empty stash folders of past switches). Never a folder inside a stashed original: empty folders are data.
   local d
   if [ -n "${1:-}" ]; then
@@ -627,13 +627,13 @@ recover() {  # (locked) undo whatever an interrupted or failed run left: back to
   log "recovered: back on $BASE"
 }
 
-ancestors() {  # this process and its parents: stop= patterns never end the dots run itself or what started it
+ancestors() {  # this process and its parents: stop= patterns never end the kigae run itself or what started it
   local p=$$
   while [ -n "$p" ] && [ "$p" -gt 1 ]; do echo "$p"; p=$(awk '/^PPid:/ { print $2 }' "/proc/$p/status" 2>/dev/null); done
 }
 stop_apps() {  # stop_apps <profile>: end the background apps only that profile starts (stop=<pgrep -f pattern>)
   local f pats pat pid me
-  [ -n "${DOTS_NO_STOP:-}" ] && return 0
+  [ -n "${KIGAE_NO_STOP:-}" ] && return 0
   pname_ok "$1" && f=$PROFILES/$1 && [ -f "$f" ] || return 0
   pats=$(sed -n 's/^stop=//p' "$f"); [ -n "$pats" ] || return 0
   me=" $(ancestors | tr '\n' ' ') "
@@ -648,13 +648,13 @@ stop_apps() {  # stop_apps <profile>: end the background apps only that profile 
 apply() {  # apply <profile> [checked]: from the current profile to <profile>, via the base
   local to=$1 from
   lock
-  recover || die "an earlier switch couldn't be undone completely (see above); fix that, then run: dots repair"
+  recover || die "an earlier switch couldn't be undone completely (see above); fix that, then run: kigae repair"
   from=$(current)
   [ "$to" = "$from" ] && return 0
   [ "${2:-}" = checked ] || preflight "$to"
   if [ "$from" != "$BASE" ]; then
     put "$S/txn" "leave $from" || die "can't write $S/txn"
-    deactivate "$from" || die "couldn't fully leave $from (see above). Fix the cause, then run: dots repair"
+    deactivate "$from" || die "couldn't fully leave $from (see above). Fix the cause, then run: kigae repair"
     stop_apps "$from"
   fi
   if [ "$to" != "$BASE" ]; then
@@ -664,7 +664,7 @@ apply() {  # apply <profile> [checked]: from the current profile to <profile>, v
     put "$S/txn" "enter $to" || die "can't write $S/txn"
     if ! activate "$to"; then
       warn "switching to $to failed; putting everything back"
-      recover || die "couldn't put everything back (see above); fix the cause, then run: dots repair"
+      recover || die "couldn't put everything back (see above); fix the cause, then run: kigae repair"
       die "not switched to $to; you are on $BASE"
     fi
   fi
@@ -716,7 +716,7 @@ snapshot() {  # snapshot <label> <root>...: a manifest of every profile path + a
     keep+=("$d"); exists "$H/$d" && roots+=("$d")
   done
   ( umask 077
-    { echo "# dots manifest: your setup as it was (dots verify compares the home with it)"
+    { echo "# kigae manifest: your setup as it was (kigae verify compares the home with it)"
       printf '# label=%s base=%s date=%s\n' "$label" "$BASE" "$(date '+%F %T')"
       all_dests | sed 's/^/#root\t/'
       for d in "${keep[@]}"; do if exists "$H/$d"; then printf '#backup\t%s\tpresent\n' "$d"; else printf '#backup\t%s\tabsent\n' "$d"; fi; done
@@ -788,8 +788,8 @@ restore_backup() {  # restore_backup <file> <yes>
   [ -f "$m" ] || die "$m is missing: can't tell which paths the backup holds"
   mapfile -t lines < <(sed -n 's/^#backup\t//p' "$m")
   [ ${#lines[@]} -gt 0 ] || die "the backup holds no paths"
-  for d in "${lines[@]}"; do [ -z "$(dest_problem "${d%%$'\t'*}")" ] || die "the manifest names '${d%%$'\t'*}', which dots would never back up"; done
-  [ -z "$(applied)" ] && ! unfinished || die "you are on $(current), not $(title "$BASE"); switch back first (dots switch $BASE), then restore"
+  for d in "${lines[@]}"; do [ -z "$(dest_problem "${d%%$'\t'*}")" ] || die "the manifest names '${d%%$'\t'*}', which kigae would never back up"; done
+  [ -z "$(applied)" ] && ! unfinished || die "you are on $(current), not $(title "$BASE"); switch back first (kigae switch $BASE), then restore"
   echo "This puts these paths back as they are in $(tl "$file"):"
   for d in "${lines[@]}"; do
     st=${d#*$'\t'}; d=${d%%$'\t'*}
@@ -797,12 +797,12 @@ restore_backup() {  # restore_backup <file> <yes>
     if [ "$st" = present ]; then echo "  ~/$d: the backup's copy; $now"
     elif exists "$H/$d"; then echo "  ~/$d: wasn't there at the time; $now"; fi
   done
-  if [ -z "$yes" ]; then                       # only an explicit --yes: DOTS_YES is for switches from key binds
+  if [ -z "$yes" ]; then                       # only an explicit --yes: KIGAE_YES is for switches from key binds
     [ -t 0 ] || die "not restoring without a terminal to ask at; add --yes to do it anyway"
     ask "Restore?" || { echo "nothing restored"; exit 1; }
   fi
   lock
-  recover || die "an earlier switch couldn't be undone (dots repair)"
+  recover || die "an earlier switch couldn't be undone (kigae repair)"
   [ -z "$(applied)" ] || die "you are on $(current) now; switch back first"
   mkdir -p "$S/stash" && aside=$(mktemp -d "$S/stash/$(date +%Y%m%d-%H%M%S)-restore.XXXXXX") || die "can't create a stash folder"
   for d in "${lines[@]}"; do
@@ -836,8 +836,8 @@ forget() {  # forget <profile> <yes>: stop tracking a profile whose paths someth
   local p=$1 yes=$2 rec dest kind orig src cur n=0 still=0
   pname_ok "$p" || die "'$p' is not a profile name"
   rec=$S/applied-$p.tsv
-  [ -f "$rec" ] || die "there is no record for '$p' (dots status)"
-  echo "dots stops tracking $(title "$p"); nothing on disk changes:"
+  [ -f "$rec" ] || die "there is no record for '$p' (kigae status)"
+  echo "kigae stops tracking $(title "$p"); nothing on disk changes:"
   while IFS=$'\t' read -r dest kind orig src; do
     [ -n "$dest" ] && [ "$kind" != mkdir ] || continue
     n=$((n + 1)); cur=$(disk_st "$H/$dest")
@@ -851,8 +851,8 @@ forget() {  # forget <profile> <yes>: stop tracking a profile whose paths someth
     ask "Forget the record of $(title "$p")?" || { echo "nothing changed"; exit 1; }
   fi
   lock
-  [ ! -e "$S/txn" ] || die "a switch is unfinished; run dots repair first"
-  [ -f "$rec" ] || die "the record for '$p' is gone (another dots run?)"
+  [ ! -e "$S/txn" ] || die "a switch is unfinished; run kigae repair first"
+  [ -f "$rec" ] || die "the record for '$p' is gone (another kigae run?)"
   mkdir -p "$S/forgotten" && mv -- "$rec" "$S/forgotten/$(date +%Y%m%d-%H%M%S)-applied-$p.tsv" || die "couldn't move $rec"
   rm -f -- "$S/just-switched" "$S/switched-at"
   log "forgot the record of $p ($n paths; kept as they were)"
@@ -862,19 +862,19 @@ forget() {  # forget <profile> <yes>: stop tracking a profile whose paths someth
 init() {  # init [--base <name>]
   local b="" st c ds=()
   while [ $# -gt 0 ]; do
-    case $1 in --base) [ $# -ge 2 ] || die "usage: dots init [--base <name>]"; b=$2; shift 2 ;; *) die "unknown option $1" ;; esac
+    case $1 in --base) [ $# -ge 2 ] || die "usage: kigae init [--base <name>]"; b=$2; shift 2 ;; *) die "unknown option $1" ;; esac
   done
-  for c in tar sha256sum flock find; do command -v "$c" >/dev/null || die "dots needs $c"; done
-  under "$(realpath -m -- "$CONFD")" "$(realpath -m -- "$Y")" && die "$CONFD leads into $Y; not writing the config there"
+  for c in tar sha256sum flock find; do command -v "$c" >/dev/null || die "kigae needs $c"; done
+  under "$(realpath -m -- "$CONFD")" "$(realpath -m -- "$K")" && die "$CONFD leads into $K; not writing the config there"
   lock
-  recover || die "an earlier switch couldn't be undone (dots repair)"
-  [ -z "$(applied)" ] || die "you are on $(current): dots init records your own setup, so switch back first (dots switch $BASE)"
+  recover || die "an earlier switch couldn't be undone (kigae repair)"
+  [ -z "$(applied)" ] || die "you are on $(current): kigae init records your own setup, so switch back first (kigae switch $BASE)"
   if [ -n "$b" ] || [ ! -f "$CONFD/config" ]; then
     b=${b:-$BASE}
     pname_ok "$b" || die "'$b' is not a profile name"
     if [ -f "$PROFILES/$b" ] && [ -n "$(entries "$PROFILES/$b")" ]; then die "$b owns paths, so it can't be the base (your own setup)"; fi
     mkdir -p "$CONFD" || die "can't create $CONFD"
-    put "$CONFD/config" "$(printf '# dots settings (written by dots init)\n# base: the name of your own setup, what switching back and recovery return to\nbase=%s' "$b")" \
+    put "$CONFD/config" "$(printf '# kigae settings (written by kigae init)\n# base: the name of your own setup, what switching back and recovery return to\nbase=%s' "$b")" \
       || die "can't write $CONFD/config"
     BASE=$b
     echo "config: $(tl "$CONFD/config") (base=$b)"
@@ -884,22 +884,22 @@ init() {  # init [--base <name>]
   st=$(snapshot init "${ds[@]}") || die "the first backup failed"
   echo "manifest: $(tl "$st.manifest") ($(grep -vc '^#' "$st.manifest") lines)"
   echo "backup:   $(tl "$st.tar") ($(du -k -- "$st.tar" | cut -f1) KB)"
-  echo "your setup ($(title "$BASE")) is recorded; dots verify compares the home with it"
+  echo "your setup ($(title "$BASE")) is recorded; kigae verify compares the home with it"
 }
 
 # --- the session ------------------------------------------------------------------------------------------------
 fly_away() {  # every monitor slides to its own empty workspace, so the windows fly off before the overlay
-  [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && [ -z "${DOTS_NO_EXIT:-}" ] || return 0
+  [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && [ -z "${KIGAE_NO_EXIT:-}" ] || return 0
   local m
   for m in $(hyprctl monitors -j 2>/dev/null | jq -r '.[].name'); do
     hyprctl dispatch "hl.dsp.focus({ monitor = \"$m\" })" >/dev/null
-    hyprctl dispatch "hl.dsp.focus({ workspace = \"name:dots-$m\" })" >/dev/null
+    hyprctl dispatch "hl.dsp.focus({ workspace = \"name:kigae-$m\" })" >/dev/null
   done
 }
 
 splash() {  # splash in|out [profile]
   local mode=$1 p=${2:-$(current)} f
-  [ -n "${DOTS_NO_SPLASH:-}" ] && return 0
+  [ -n "${KIGAE_NO_SPLASH:-}" ] && return 0
   if [ "$mode" = in ]; then
     [ -f "$S/just-switched" ] || return 0
     p=$(cat "$S/just-switched"); rm -f "$S/just-switched"
@@ -907,25 +907,27 @@ splash() {  # splash in|out [profile]
   f=$(pfile "$p") || return 0
   command -v qs >/dev/null || return 0
   [ "$mode" = out ] && fly_away
-  DOTS_MODE=$mode DOTS_TITLE=$(title "$p") DOTS_READY=$(key "$f" ready) DOTS_PROFILE=$p DOTS_BASE=$BASE \
-    DOTS_BASE_TITLE=$(title "$BASE") DOTS_BIN=$Y/bin/kigae DOTS_YES=1 \
-    setsid -f qs -p "$Y/share/kigae/switcher/shell.qml" >/dev/null 2>&1 9>&- &
+  KIGAE_MODE=$mode KIGAE_TITLE=$(title "$p") KIGAE_READY=$(key "$f" ready) KIGAE_PROFILE=$p KIGAE_BASE=$BASE \
+    KIGAE_BASE_TITLE=$(title "$BASE") KIGAE_BIN=$K/bin/kigae KIGAE_YES=1 \
+    setsid -f qs -p "$K/share/kigae/switcher/shell.qml" >/dev/null 2>&1 9>&- &
 }
 
-in_loop() {  # is a yomichi-session loop running for this login?
-  [ -n "${YOMICHI_SESSION:-}" ] && return 0
+in_loop() {  # is a kigae-session loop running for this login?
+  [ -n "${KIGAE_SESSION:-}" ] && return 0
   local pid; pid=$(cat "$S/session.pid" 2>/dev/null) || return 1
-  tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline" | grep -q yomichi-session
+  # yomichi-session: the loop's name before kigae; the shim in ~/.local/bin still runs under it until the login hook
+  # calls kigae-session. Remove once no machine runs the old loop.
+  tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline" | grep -qE 'kigae-session|yomichi-session'
 }
 
 exit_hyprland() {
-  [ -n "${DOTS_NO_EXIT:-}" ] && return 0
+  [ -n "${KIGAE_NO_EXIT:-}" ] && return 0
   hyprctl dispatch 'hl.dsp.exit()' >/dev/null
 }
 
 say() {  # say <message>: stderr, plus a notification when run from a key bind
-  echo "dots: $*" >&2
-  [ -z "${DOTS_NO_NOTIFY:-}" ] && command -v notify-send >/dev/null && notify-send -a dots "dots" "$*" 2>/dev/null || true
+  echo "kigae: $*" >&2
+  [ -z "${KIGAE_NO_NOTIFY:-}" ] && command -v notify-send >/dev/null && notify-send -a kigae "kigae" "$*" 2>/dev/null || true
 }
 
 cmd=${1:-status}; shift || true
@@ -950,12 +952,12 @@ case $cmd in
       while IFS=$'\t' read -r dest kind _ src; do [ "$kind" = mkdir ] || echo "  ~/$dest -> $src"; done < "$S/applied-$a.tsv"
     done
     if unfinished; then
-      echo "UNFINISHED switch ($(cat "$S/txn" 2>/dev/null || echo "records for: $(applied | tr '\n' ' ')")): the next dots run puts everything back to $BASE; to do it now: dots repair"
+      echo "UNFINISHED switch ($(cat "$S/txn" 2>/dev/null || echo "records for: $(applied | tr '\n' ' ')")): the next kigae run puts everything back to $BASE; to do it now: kigae repair"
     fi
-    [ -f "$CONFD/config" ] || echo "setup: not done yet (dots init records your setup: a manifest and a backup)"
-    in_loop && echo "session loop: yes" || echo "session loop: no (dots switch needs --relogin)" ;;
+    [ -f "$CONFD/config" ] || echo "setup: not done yet (kigae init records your setup: a manifest and a backup)"
+    in_loop && echo "session loop: yes" || echo "session loop: no (kigae switch needs --relogin)" ;;
   switch)
-    [ $# -ge 1 ] || die "usage: dots switch <profile> [--now|--relogin] [--dry-run] [--yes]"
+    [ $# -ge 1 ] || die "usage: kigae switch <profile> [--now|--relogin] [--dry-run] [--yes]"
     to=$1; shift; mode="" dry="" yes=""
     for a in "$@"; do
       case $a in
@@ -969,13 +971,13 @@ case $cmd in
     same=""; [ "$to" = "$(current)" ] && ! unfinished && same=1
     if [ -z "$mode" ] && [ -z "$same" ] && ! in_loop; then  # never log out on our own: that is how a broken login screen became a lockout
       [ -n "$dry" ] && { echo "won't switch: this session wasn't started by the session loop (use --relogin or --now)"; exit 1; }
-      say "can't switch to $(title "$to") from this session: it wasn't started by the login screen's session loop. Log out and back in once, or run: dots switch $to --relogin"
+      say "can't switch to $(title "$to") from this session: it wasn't started by the login screen's session loop. Log out and back in once, or run: kigae switch $to --relogin"
       exit 1
     fi
     if [ -n "$dry" ]; then DRY=1; show_plan "$to" ""; exit; fi
     if [ -n "$same" ]; then echo "already on $to"; exit 0; fi
     if ! err=$(preflight "$to" 2>&1); then   # refused: nothing changed. Say why, also when run from a key bind
-      echo "$err" >&2; say "not switching to $(title "$to"): $(tail -1 <<<"$err" | sed 's/^dots: //')"; exit 1
+      echo "$err" >&2; say "not switching to $(title "$to"): $(tail -1 <<<"$err" | sed 's/^kigae: //')"; exit 1
     fi
     if [ -z "$yes" ] && ! yes_given && [ -t 0 ]; then   # a person at a terminal (key binds and the loop never are)
       show_plan "$to" "" checked || exit 1
@@ -984,29 +986,29 @@ case $cmd in
     case $mode in
       --now)
         apply "$to" checked
-        [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && [ -z "${DOTS_NO_EXIT:-}" ] && hyprctl reload >/dev/null 2>&1
+        [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && [ -z "${KIGAE_NO_EXIT:-}" ] && hyprctl reload >/dev/null 2>&1
         echo "linked $to (Hyprland reloaded; log out and back in for a clean start)" ;;
       --relogin)
         apply "$to" checked; splash out "$to"; sleep 1; exit_hyprland ;;
       "")
         lock; put "$S/pending" "$to" || die "can't write $S/pending"; unlock
-        splash out "$to"; sleep "${DOTS_SPLASH_WAIT:-0.8}"
+        splash out "$to"; sleep "${KIGAE_SPLASH_WAIT:-0.8}"
         exit_hyprland ;;
     esac
     [ -z "$DRIFT" ] || exit 3 ;;
   plan)
-    [ $# -ge 1 ] || die "usage: dots plan <profile> [--raw]"
+    [ $# -ge 1 ] || die "usage: kigae plan <profile> [--raw]"
     pfile "$1" >/dev/null
     DRY=1; show_plan "$1" "$([ "${2:-}" = --raw ] && echo 1)"; exit ;;
   check)
-    [ $# -ge 1 ] || die "usage: dots check <profile>"
+    [ $# -ge 1 ] || die "usage: kigae check <profile>"
     preflight "$1"; echo "$1: ready to switch" ;;
   init) init "$@" ;;
   verify)
     m=$(latest_manifest) || true
-    [ -n "$m" ] || { echo "dots: no manifest yet; run: dots init" >&2; exit 2; }
+    [ -n "$m" ] || { echo "kigae: no manifest yet; run: kigae init" >&2; exit 2; }
     if [ -n "$(applied)" ] || unfinished; then
-      echo "dots: verify compares your setup ($(title "$BASE")), but you are on $(current); switch back first: dots switch $BASE" >&2; exit 2
+      echo "kigae: verify compares your setup ($(title "$BASE")), but you are on $(current); switch back first: kigae switch $BASE" >&2; exit 2
     fi
     out=$(compare_manifest "$m" <(sed -n 's/^#root\t//p' "$m" | manifest_now))
     if [ -z "$out" ]; then echo "your setup matches the manifest $(tl "$m")"; exit 0; fi
@@ -1014,19 +1016,19 @@ case $cmd in
     echo "$(wc -l <<<"$out") difference(s) from the manifest $(tl "$m") (your own edits show up here too)"
     exit 1 ;;
   forget)
-    [ $# -ge 1 ] || die "usage: dots forget <profile> [--yes]"
+    [ $# -ge 1 ] || die "usage: kigae forget <profile> [--yes]"
     f=$1; shift; yes=""
     for a in "$@"; do case $a in --yes|-y) yes=1 ;; *) die "unknown option $a" ;; esac; done
     forget "$f" "$yes" ;;
   restore-backup)
-    [ $# -ge 1 ] || die "usage: dots restore-backup <file> [--yes]"
+    [ $# -ge 1 ] || die "usage: kigae restore-backup <file> [--yes]"
     f=$1; shift; yes=""
     for a in "$@"; do case $a in --yes|-y) yes=1 ;; *) die "unknown option $a" ;; esac; done
     restore_backup "$f" "$yes" ;;
   repair)
     lock
     if unfinished; then
-      recover || die "some paths still couldn't be restored (see above); fix the cause and run dots repair again"
+      recover || die "some paths still couldn't be restored (see above); fix the cause and run kigae repair again"
       echo "repaired: back on $BASE"
     else
       [ "${1:-}" = --quiet ] || echo "nothing to repair (on $(current))"
@@ -1037,33 +1039,33 @@ case $cmd in
     p=$(secrets_problem); [ -z "$p" ] || say "$(title "$(current)") is up, but $p" ;;
   secrets)
     if [ "${1:-}" = --fix ]; then secrets_fix; exit; fi
-    p=$(secrets_problem); [ -z "$p" ] && echo "saved logins: KWallet (ksecretd)" || { echo "dots: $p" >&2; exit 1; } ;;
+    p=$(secrets_problem); [ -z "$p" ] && echo "saved logins: KWallet (ksecretd)" || { echo "kigae: $p" >&2; exit 1; } ;;
   apply-pending)
     BETWEEN_RUNS=1
     lock
-    if ! recover; then rm -f "$S/pending"; die "an unfinished switch couldn't be undone; not applying a new one (dots repair)"; fi
+    if ! recover; then rm -f "$S/pending"; die "an unfinished switch couldn't be undone; not applying a new one (kigae repair)"; fi
     [ -f "$S/pending" ] || exit 0
     to=$(cat "$S/pending"); rm -f "$S/pending"
     pname_ok "$to" || die "ignoring a pending switch to '$to': not a profile name"
     apply "$to"
     [ -z "$DRIFT" ] || exit 3 ;;
-  fallback)  # used by yomichi-session after a crash right after a switch
+  fallback)  # used by kigae-session after a crash right after a switch
     lock
-    recover || die "couldn't undo an unfinished switch (dots repair)"
+    recover || die "couldn't undo an unfinished switch (kigae repair)"
     p=$(current); [ "$p" = "$BASE" ] && exit 0
     put "$S/txn" "leave $p"
-    deactivate "$p" || die "couldn't fully leave $p (see above); run: dots repair"
+    deactivate "$p" || die "couldn't fully leave $p (see above); run: kigae repair"
     rm -f "$S/txn" "$S/just-switched" "$S/switched-at"; stop_apps "$p"
-    echo "dots: $p failed right after the switch; back on $BASE" >&2
+    echo "kigae: $p failed right after the switch; back on $BASE" >&2
     [ -z "$DRIFT" ] || exit 3 ;;
   splash) splash "${1:-in}" "${2:-}" ;;
   sandbox)  # sandbox <profile> <empty dir>: fill <dir> with the profile's links, as preflight and tests do
-    [ $# -ge 2 ] && [ -d "$2" ] || die "usage: dots sandbox <profile> <existing dir>"
+    [ $# -ge 2 ] && [ -d "$2" ] || die "usage: kigae sandbox <profile> <existing dir>"
     sandbox "$1" "$2" ;;
   install)
-    [ $# -ge 1 ] || die "usage: dots install <profile>"
+    [ $# -ge 1 ] || die "usage: kigae install <profile>"
     pfile "$1" >/dev/null
     [ -x "$PROFILES/$1.install" ] || die "$1 has nothing to install"
     "$PROFILES/$1.install" "${@:2}" ;;
-  *) die "unknown command $cmd (dots help)" ;;
+  *) die "unknown command $cmd (kigae help)" ;;
 esac

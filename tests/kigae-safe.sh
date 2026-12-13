@@ -13,7 +13,7 @@ step() { printf '\n== %s\n' "$1"; }
 # The live setup's fingerprint: every path a profile can take over (type, mode, link target, contents), the top of
 # ~/.config, dots' state and the repo's tracked files. It must be the same after all of this as before.
 live_fp() {
-  local f d S=${XDG_STATE_HOME:-$HOME/.local/state}/yomichi/dots
+  local f d S=${XDG_STATE_HOME:-$HOME/.local/state}/kigae
   for f in "$Y"/config/dots/profiles/*; do
     case $f in *.install) continue ;; esac
     while read -r d _; do
@@ -33,23 +33,23 @@ fp0=$(live_fp | sha256sum)
 G=$(readlink -f "$HOME/.config/quickshell/greeter"); GR=$(cd "$G/../.." && pwd)
 step "greeter command under greetd's rules (${GR##*/}/tests/greeter.test.sh)"
 "$GR/tests/greeter.test.sh" || rc=1
-step "dots and the session loop (tests/kigae.test.sh, sandboxed)"
+step "kigae and the session loop (tests/kigae.test.sh, sandboxed)"
 "$Y/tests/kigae.test.sh" || rc=1
 step "switch safety: backups, rollback, bad paths, permissions, every interruption (tests/kigae-safety.test.sh, sandboxed)"
 "$Y/tests/kigae-safety.test.sh" || rc=1
 step "installed login command matches the repo and runs the session loop"
 if diff -q "$G/user-session.sh" /var/lib/qs-greeter/user-session.sh >/dev/null \
-   && grep -q yomichi-session /var/lib/qs-greeter/user-session.sh; then
+   && grep -qE 'kigae-session|yomichi-session' /var/lib/qs-greeter/user-session.sh; then
   echo "in sync"
 else
   echo "OUT OF SYNC or no session loop: run $G/sync.sh"; rc=1
 fi
-step "saved logins served by KWallet (dots secrets)"
+step "saved logins served by KWallet (kigae secrets)"
 "$Y/bin/kigae" secrets || rc=1
 for f in "$Y"/config/dots/profiles/*; do
   case $f in *.install) continue ;; esac
   p=${f##*/}; [ "$p" = "$("$Y/bin/kigae" status --base)" ] && continue
-  step "dots check $p (Hyprland config + check= lines, headless)"
+  step "kigae check $p (Hyprland config + check= lines, headless)"
   "$Y/bin/kigae" check "$p" || rc=1
 done
 if [ "${1:-}" = --nested ]; then
@@ -65,15 +65,15 @@ if [ "${1:-}" = --nested ]; then
   for f in "$Y"/config/dots/profiles/*; do
     case $f in *.install) continue ;; esac
     p=${f##*/}; [ "$p" = "$base" ] && continue
-    step "nested Hyprland: dots --now round trip $base -> $p -> $base keeps the monitors"
+    step "nested Hyprland: kigae --now round trip $base -> $p -> $base keeps the monitors"
     out=$("$Y/tests/kigae-nested.sh" "$base" --exec "
-      export XDG_STATE_HOME=\$NESTED_HOME/.local/state DOTS_NO_CHECKS=1 DOTS_NO_STOP=1 DOTS_NO_NOTIFY=1 DOTS_NO_SPLASH=1 DOTS_YES=1
+      export XDG_STATE_HOME=\$NESTED_HOME/.local/state KIGAE_NO_CHECKS=1 KIGAE_NO_STOP=1 KIGAE_NO_NOTIFY=1 KIGAE_NO_SPLASH=1 KIGAE_YES=1
       h0=\$(readlink .config/hypr)
       $Y/bin/kigae switch $p --now && sleep 1.5
       [ \"\$($Y/bin/kigae status --name)\" = $p ] || { echo 'FAIL  not on $p after the switch'; exit 1; }
       $Y/bin/kigae switch $base --now && sleep 1.5
       [ \"\$(readlink .config/hypr)\" = \"\$h0\" ] || { echo 'FAIL  ~/.config/hypr not back on $base'; exit 1; }
-      [ -z \"\$(find .config .local -name '*.dots-tmp.*' -o -name '*.dots-new' 2>/dev/null)\" ] || { echo 'FAIL  stray temp links'; exit 1; }
+      [ -z \"\$(find .config .local -name '*.kigae-tmp.*' -o -name '*.dots-new' 2>/dev/null)\" ] || { echo 'FAIL  stray temp links'; exit 1; }
       echo 'links back, no stray files'" 2>&1) || rc=1
     grep -vE '^ +(run|skip|nested:) ' <<<"$out"
     grep -qE '^ *FAIL ' <<<"$out" && rc=1

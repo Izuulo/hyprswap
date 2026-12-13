@@ -25,7 +25,7 @@ if [ "${1:-}" = --inner ]; then   # run by the outer Hyprland's exec_cmd: become
   SB=$2
   exec env -i HOME="$SB/home" XDG_RUNTIME_DIR="$SB/r" WAYLAND_DISPLAY="$(cat "$SB/parent-wayland")" \
     PATH="$SB/stub:$(cat "$SB/path")" LANG="${LANG:-C.UTF-8}" XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Hyprland \
-    DOTS_NESTED=1 DOTS_NESTED_LOG="$SB/execs.log" QS_UPSTREAM="$(cat "$SB/qs-upstream")" \
+    KIGAE_NESTED=1 KIGAE_NESTED_LOG="$SB/execs.log" QS_UPSTREAM="$(cat "$SB/qs-upstream")" \
     dbus-run-session -- Hyprland -c "$SB/nested.lua" > "$SB/hyprland.log" 2>&1
 fi
 
@@ -56,7 +56,7 @@ bad() { echo "  FAIL  $*"; fail=$((fail + 1)); }
 
 # The home: the base as it is live (its links, copied as links: the base owns no paths in dots, it is whatever its
 # own installer linked), then the profile's links over it, as a real switch would leave them.
-base=$("$Y/bin/kigae" status --base) || { echo "dots status failed" >&2; exit 1; }
+base=$("$Y/bin/kigae" status --base) || { echo "kigae status failed" >&2; exit 1; }
 [ "$("$Y/bin/kigae" status --name)" = "$base" ] || { echo "the live desktop isn't on the base ($base); switch back first" >&2; exit 2; }
 mkdir -p "$SB/home/.config" "$SB/home/.local/bin"
 for d in "$HOME/.config" "$HOME/.config/quickshell" "$HOME/.config/caelestia" "$HOME/.local/bin"; do
@@ -65,10 +65,10 @@ for d in "$HOME/.config" "$HOME/.config/quickshell" "$HOME/.config/caelestia" "$
   find "$d" -mindepth 1 -maxdepth 1 -type l -exec cp -P -t "$SB/home/$rel" {} +
 done
 [ -d "$HOME/.config/menubar" ] && cp -r "$HOME/.config/menubar" "$SB/home/.config/menubar"   # the bar's settings
-[ -f "$HOME/.config/dots/config" ] && mkdir -p "$SB/home/.config/dots" && cp "$HOME/.config/dots/config" "$SB/home/.config/dots/"
+[ -f "$HOME/.config/kigae/config" ] && mkdir -p "$SB/home/.config/kigae" && cp "$HOME/.config/kigae/config" "$SB/home/.config/kigae/"
 if [ "$p" != "$base" ]; then
   mkdir -p "$SB/prof"
-  "$Y/bin/kigae" sandbox "$p" "$SB/prof" || { echo "dots sandbox failed" >&2; exit 1; }
+  "$Y/bin/kigae" sandbox "$p" "$SB/prof" || { echo "kigae sandbox failed" >&2; exit 1; }
   (cd "$SB/prof" && find . -type l) | while read -r l; do
     l=${l#./}; mkdir -p "$(dirname "$SB/home/$l")"; ln -sfn "$(readlink "$SB/prof/$l")" "$SB/home/$l"
   done
@@ -86,14 +86,14 @@ local deny = { "gnome%-keyring", "polkit", "pam_kwallet", "kwallet", "ksecretd",
                "mpris%-proxy", "gammastep", "geoclue", "trash%-empty", "systemctl", "wallpaper%.sh", "skwd", "matugen",
                "wooting", "overview%-daemon", "spotlight/scripts/start", "awww", "ydotool" }
 local real = hl.exec_cmd
-local function log(s) local f = io.open(os.getenv("DOTS_NESTED_LOG"), "a"); if f then f:write(s, "\n"); f:close() end end
+local function log(s) local f = io.open(os.getenv("KIGAE_NESTED_LOG"), "a"); if f then f:write(s, "\n"); f:close() end end
 hl.exec_cmd = function(cmd, ...)
     if type(cmd) == "string" then
         for _, pat in ipairs(deny) do
             if cmd:find(pat) then log("skip  " .. cmd); return end
         end
         log("run   " .. cmd)
-        cmd = cmd .. " >> " .. os.getenv("DOTS_NESTED_LOG"):gsub("execs", "exec-out") .. " 2>&1"   -- output of each, for debugging
+        cmd = cmd .. " >> " .. os.getenv("KIGAE_NESTED_LOG"):gsub("execs", "exec-out") .. " 2>&1"   -- output of each, for debugging
     end
     return real(cmd, ...)
 end
@@ -101,7 +101,7 @@ end
 local dsp_exec = hl.dsp.exec_cmd
 hl.dsp.exec_cmd = function(cmd, ...)
     if type(cmd) == "string" then
-        local f = io.open(os.getenv("DOTS_NESTED_LOG"):gsub("execs", "binds"), "a")
+        local f = io.open(os.getenv("KIGAE_NESTED_LOG"):gsub("execs", "binds"), "a")
         if f then f:write(cmd, "\n"); f:close() end
     end
     return dsp_exec(cmd, ...)

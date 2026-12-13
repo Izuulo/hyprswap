@@ -7,7 +7,7 @@
 #     stubs that only log to $SANDBOX_CALLS
 # Before the test runs, probes check each of these and refuse to go on if one doesn't hold.
 # Needs bwrap (bubblewrap). Usage: . "$(dirname "$0")/lib/sandbox.sh"
-if [ -z "${DOTS_IN_SANDBOX:-}" ]; then
+if [ -z "${KIGAE_IN_SANDBOX:-}" ]; then
   command -v bwrap >/dev/null || { echo "sandbox: bwrap (bubblewrap) is needed to run this test safely" >&2; exit 2; }
   _sb_self=$(readlink -f "$0")
   _sb_repo=$(cd "$(dirname "$_sb_self")/.." && pwd -P)   # tests/<x>.sh -> the repo
@@ -16,19 +16,21 @@ if [ -z "${DOTS_IN_SANDBOX:-}" ]; then
     --ro-bind "$_sb_repo" "$_sb_repo" --remount-ro "$_sb_home" \
     --unshare-pid --unshare-ipc --unshare-net --unshare-uts --die-with-parent --new-session \
     --unsetenv HYPRLAND_INSTANCE_SIGNATURE --unsetenv WAYLAND_DISPLAY --unsetenv DISPLAY \
-    --unsetenv DBUS_SESSION_BUS_ADDRESS --unsetenv YOMICHI_SESSION --unsetenv XDG_STATE_HOME --unsetenv XDG_CONFIG_HOME \
-    --unsetenv DOTS_HOME --unsetenv DOTS_PROFILES --unsetenv DOTS_YES --unsetenv DOTS_TRACE --setenv XDG_RUNTIME_DIR /tmp/runtime \
-    --setenv DOTS_IN_SANDBOX 1 --setenv SANDBOX_REAL_HOME "$_sb_home" --setenv SANDBOX_REPO "$_sb_repo" \
+    --unsetenv DBUS_SESSION_BUS_ADDRESS --unsetenv KIGAE_SESSION --unsetenv XDG_STATE_HOME --unsetenv XDG_CONFIG_HOME \
+    --unsetenv KIGAE_HOME --unsetenv KIGAE_PROFILES --unsetenv KIGAE_YES --unsetenv KIGAE_TRACE \
+    --unsetenv YOMICHI_SESSION --unsetenv DOTS_HOME --unsetenv DOTS_PROFILES --unsetenv DOTS_YES --unsetenv DOTS_TRACE \
+    --setenv XDG_RUNTIME_DIR /tmp/runtime \
+    --setenv KIGAE_IN_SANDBOX 1 --setenv SANDBOX_REAL_HOME "$_sb_home" --setenv SANDBOX_REPO "$_sb_repo" \
     /usr/bin/env bash "$_sb_self" "$@"
 fi
 
 # Inside: prove the isolation before anything else runs.
 _sb_fail() { echo "sandbox: isolation probe failed: $*; not running the test" >&2; exit 2; }
 mkdir -p /tmp/runtime && chmod 700 /tmp/runtime
-( : > "$SANDBOX_REAL_HOME/.dots-sandbox-probe" ) 2>/dev/null && _sb_fail "the real home is writable"
+( : > "$SANDBOX_REAL_HOME/.kigae-sandbox-probe" ) 2>/dev/null && _sb_fail "the real home is writable"
 _sb_top=${SANDBOX_REPO#"$SANDBOX_REAL_HOME"/}; _sb_top=${_sb_top%%/*}   # the repo's folder in the home (a worktree is deeper)
 [ -z "$(ls -A "$SANDBOX_REAL_HOME" | grep -vx "$_sb_top")" ] || _sb_fail "the real home is visible"
-( : > "$SANDBOX_REPO/.dots-sandbox-probe" ) 2>/dev/null && _sb_fail "the repo is writable"
+( : > "$SANDBOX_REPO/.kigae-sandbox-probe" ) 2>/dev/null && _sb_fail "the repo is writable"
 [ -z "$(ls -A /run/user)" ] || _sb_fail "/run/user is visible (session bus, Hyprland socket)"
 [ "$(pgrep -c . 2>/dev/null)" -lt 20 ] || _sb_fail "host processes are visible (no PID namespace)"
 [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}${WAYLAND_DISPLAY:-}${DBUS_SESSION_BUS_ADDRESS:-}" ] || _sb_fail "desktop variables are set"
