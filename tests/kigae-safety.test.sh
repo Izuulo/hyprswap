@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Safety tests for bin/dots: what a switch does to the files under $HOME, checked by comparing full snapshots
+# Safety tests for bin/kigae: what a switch does to the files under $HOME, checked by comparing full snapshots
 # (every path's type, mode, symlink target and content hash), never by exit codes alone.
 # Runs inside tests/lib/sandbox.sh: real home hidden and read-only, no desktop reachable, own PID namespace.
-#   tests/dots-safety.test.sh            everything
-#   tests/dots-safety.test.sh -v         also print each passing check
+#   tests/kigae-safety.test.sh            everything
+#   tests/kigae-safety.test.sh -v         also print each passing check
 set -uo pipefail
 . "$(dirname "$0")/lib/sandbox.sh"
 Y=$SANDBOX_REPO
-T=$(mktemp -d /tmp/dots-safety.XXXXXX)
+T=$(mktemp -d /tmp/kigae-safety.XXXXXX)
 VERBOSE=""; [ "${1:-}" = -v ] && VERBOSE=1
 PASS=0 FAIL=0
 ok()  { PASS=$((PASS + 1)); [ -z "$VERBOSE" ] || echo "ok: $1"; }
@@ -15,13 +15,13 @@ bad() { FAIL=$((FAIL + 1)); echo "FAIL: $*"; }
 check() { if eval "$1"; then ok "$2"; else bad "$2"; fi; }
 section() { [ -z "$VERBOSE" ] || printf '\n== %s\n' "$1"; }
 
-export HOME=$T/home DOTS_PROFILES=$T/profiles DOTS_HOME=$T/src
-export DOTS_NO_SPLASH=1 DOTS_NO_EXIT=1 DOTS_NO_NOTIFY=1 DOTS_NO_CHECKS=1 DOTS_SECRETS_OWNER=ksecretd
-export DOTS_YES=1   # never ask, even when the tests are run from a terminal (the prompt has its own tests)
-S=$HOME/.local/state/yomichi/dots
-dots() { "$Y/bin/dots" "$@"; }
+export HOME=$T/home KIGAE_PROFILES=$T/profiles KIGAE_HOME=$T/src
+export KIGAE_NO_SPLASH=1 KIGAE_NO_EXIT=1 KIGAE_NO_NOTIFY=1 KIGAE_NO_CHECKS=1
+export KIGAE_YES=1   # never ask, even when the tests are run from a terminal (the prompt has its own tests)
+S=$HOME/.local/state/kigae
+kigae() { "$Y/bin/kigae" "$@"; }
 
-# snap <dir>: one line per path: path, type, mode, link target, content hash. dots' own state is left out.
+# snap <dir>: one line per path: path, type, mode, link target, content hash. kigae's own state is left out.
 snap() {
   [ -d "$1" ] || { echo "(missing $1)"; return; }
   (cd "$1" && find . -path ./.local/state -prune -o -printf '%p\t%y\t%m\t%l\n' | LC_ALL=C sort |
@@ -65,21 +65,22 @@ EOF
   cat > "$T/profiles/alpha" <<'EOF'
 # like caelestia: links over links, real folders, a real file, a dangling link, an absent path, new parents
 name=Alpha
-stop=dots-safety-alpha-app
-.config/fish                    $DOTS_HOME/alpha/fish
-.config/foot                    $DOTS_HOME/alpha/foot
-.config/btop                    $DOTS_HOME/alpha/btop
-.config/starship.toml           $DOTS_HOME/alpha/starship.toml
-.config/caelestia/hypr-user.lua $DOTS_HOME/alpha/user.lua
-.config/newparent/deep/x        $DOTS_HOME/alpha/x
-.config/hypr                    $DOTS_HOME/alpha/hypr
+stop=kigae-safety-alpha-app
+.config/fish                    $KIGAE_HOME/alpha/fish
+.config/foot                    $KIGAE_HOME/alpha/foot
+.config/btop                    $KIGAE_HOME/alpha/btop
+.config/starship.toml           $KIGAE_HOME/alpha/starship.toml
+.config/caelestia/hypr-user.lua $KIGAE_HOME/alpha/user.lua
+.config/newparent/deep/x        $KIGAE_HOME/alpha/x
+.config/hypr                    $KIGAE_HOME/alpha/hypr
 EOF
   cat > "$T/profiles/beta" <<'EOF'
 name=Beta
-.config/hypr           $DOTS_HOME/beta/hypr
-.config/kitty          $DOTS_HOME/beta/kitty
-.config/starship.toml  $DOTS_HOME/beta/starship.toml
+.config/hypr           $KIGAE_HOME/beta/hypr
+.config/kitty          $KIGAE_HOME/beta/kitty
+.config/starship.toml  $KIGAE_HOME/beta/starship.toml
 EOF
+  mkdir -p "$HOME/.config/kigae" && printf 'base=yomichi\n' > "$HOME/.config/kigae/config"
   ORIG=$(snap "$HOME"); REPO0=$(snap "$T/repo"); SRC0=$(snap "$T/src")
   ORIG_FISH=$(snap "$HOME/.config/fish")
 }
@@ -87,26 +88,26 @@ EOF
 same_home() { local now; now=$(snap "$HOME"); [ "$now" = "$ORIG" ] && return 0; diff <(echo "$ORIG") <(echo "$now") | head -8 >&2; return 1; }
 same_as() { local now; now=$(snap "$HOME"); [ "$now" = "$1" ] && return 0; diff <(echo "$1") <(echo "$now") | head -8 >&2; return 1; }
 outside_untouched() { [ "$(snap "$T/repo")" = "$REPO0" ] && [ "$(snap "$T/src")" = "$SRC0" ]; }
-no_leftovers() { [ -z "$(find "$HOME" \( -name '*.dots-tmp.*' -o -name '*.dots-new' \) -print -quit)" ]; }
+no_leftovers() { [ -z "$(find "$HOME" \( -name '*.kigae-tmp.*' -o -name '*.dots-new' \) -print -quit)" ]; }
 stash_empty() { [ -z "$(find "$S/stash" -mindepth 1 -print -quit 2>/dev/null)" ]; }
 state_clean() { [ ! -e "$S/txn" ] && ! compgen -G "$S/applied-*.tsv" >/dev/null && [ ! -e "$S/pending" ]; }
 links_to() { [ -L "$HOME/$1" ] && [ "$(readlink "$HOME/$1")" = "$2" ]; }
 is_alpha() {
   local e; for e in fish foot btop hypr; do links_to ".config/$e" "$T/src/alpha/$e" || return 1; done
   links_to .config/starship.toml "$T/src/alpha/starship.toml" && links_to .config/caelestia/hypr-user.lua "$T/src/alpha/user.lua" \
-    && links_to .config/newparent/deep/x "$T/src/alpha/x" && [ "$(dots status --name)" = alpha ]
+    && links_to .config/newparent/deep/x "$T/src/alpha/x" && [ "$(kigae status --name)" = alpha ]
 }
 is_beta() {
   links_to .config/hypr "$T/src/beta/hypr" && links_to .config/kitty "$T/src/beta/kitty" \
-    && links_to .config/starship.toml "$T/src/beta/starship.toml" && [ "$(dots status --name)" = beta ]
+    && links_to .config/starship.toml "$T/src/beta/starship.toml" && [ "$(kigae status --name)" = beta ]
 }
-back_to_base() { same_home && stash_empty && state_clean && no_leftovers && outside_untouched && [ "$(dots status --name)" = yomichi ]; }
+back_to_base() { same_home && stash_empty && state_clean && no_leftovers && outside_untouched && [ "$(kigae status --name)" = yomichi ]; }
 stashdir() { find "$S/stash" -mindepth 1 -maxdepth 1 -type d | head -1; }
 
 # ---------------------------------------------------------------------------------------------------------------
 section "1. a normal switch"
 fresh
-dots switch alpha --now >/dev/null 2>&1; rc=$?
+kigae switch alpha --now >/dev/null 2>&1; rc=$?
 check '[ $rc -eq 0 ]' "switch to alpha exits 0"
 check 'is_alpha' "every alpha path links to alpha's source"
 check '[ "$(cat "$HOME/.config/other/keep")" = keep ] && links_to .config/repo-linked "$T/repo/config/linked"' "paths alpha doesn't name are untouched"
@@ -120,10 +121,10 @@ st=$(stashdir)
 check '[ -n "$st" ] && [ "$(snap "$st/.config/fish")" = "$ORIG_FISH" ]' "the real fish folder is in the stash, identical (contents, modes, inner link)"
 check '[ "$(cat "$st/.config/starship.toml")" = "my star" ] && [ "$(stat -c %a "$st/.config/starship.toml")" = 640 ]' "the real starship.toml is stashed with its mode"
 check '[ -f "$st/.config/caelestia/hypr-user.lua" ] && [ ! -s "$st/.config/caelestia/hypr-user.lua" ]' "the real empty hypr-user.lua is stashed"
-check '[ "$(dots status 2>&1 | grep -c "\->")" -ge 7 ]' "dots status lists what alpha linked"
+check '[ "$(kigae status 2>&1 | grep -c "\->")" -ge 7 ]' "kigae status lists what alpha linked"
 
 section "5. rollback restores the previous state exactly"
-dots switch yomichi --now >/dev/null 2>&1; rc=$?
+kigae switch yomichi --now >/dev/null 2>&1; rc=$?
 check '[ $rc -eq 0 ]' "switch back exits 0"
 check 'back_to_base' "home is byte-for-byte as before (modes, links, dangling link, real file), stash empty, state clean"
 check '[ "$(stat -c %a "$HOME/.config/fish/config.fish")" = 600 ] && [ "$(stat -c %a "$HOME/.config/fish/conf.d")" = 700 ]' "file and folder modes restored"
@@ -132,22 +133,22 @@ check '[ ! -e "$HOME/.config/newparent" ]' "folders the switch created are remov
 
 # the session loop's fallback (after a crash right after a switch) also restores exactly
 fresh
-dots switch alpha --now >/dev/null 2>&1
-dots fallback >/dev/null 2>&1; rc=$?
-check '[ $rc -eq 0 ] && back_to_base' "dots fallback restores exactly"
+kigae switch alpha --now >/dev/null 2>&1
+kigae fallback >/dev/null 2>&1; rc=$?
+check '[ $rc -eq 0 ] && back_to_base' "kigae fallback restores exactly"
 
 # ---------------------------------------------------------------------------------------------------------------
 section "2. switching between several profiles"
 fresh
-dots switch alpha --now >/dev/null 2>&1
-dots switch beta --now >/dev/null 2>&1; rc=$?
+kigae switch alpha --now >/dev/null 2>&1
+kigae switch beta --now >/dev/null 2>&1; rc=$?
 check '[ $rc -eq 0 ] && is_beta' "alpha -> beta: beta's links are in place"
 check '[ -d "$HOME/.config/fish" ] && [ ! -L "$HOME/.config/fish" ] && [ "$(snap "$HOME/.config/fish")" = "$ORIG_FISH" ]' "alpha -> beta: alpha's real fish folder is back"
 check '[ ! -e "$HOME/.config/foot" ] && [ ! -L "$HOME/.config/foot" ]' "alpha -> beta: alpha-only absent paths are gone"
 check '[ "$(cat "$(stashdir)/.config/starship.toml")" = "my star" ]' "beta stashed the real starship.toml, not alpha's link"
-dots switch alpha --now >/dev/null 2>&1
+kigae switch alpha --now >/dev/null 2>&1
 check 'is_alpha' "beta -> alpha"
-dots switch yomichi --now >/dev/null 2>&1
+kigae switch yomichi --now >/dev/null 2>&1
 check 'back_to_base' "alpha -> beta -> alpha -> yomichi ends exactly where it started"
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -155,16 +156,16 @@ section "9. repeated switches change nothing"
 fresh
 for i in $(seq 1 12); do
   case $((i % 3)) in 0) to=beta ;; *) to=alpha ;; esac
-  dots switch $to --now >/dev/null 2>&1 || { bad "cycle $i: switch to $to failed"; break; }
-  dots switch yomichi --now >/dev/null 2>&1 || { bad "cycle $i: back failed"; break; }
+  kigae switch $to --now >/dev/null 2>&1 || { bad "cycle $i: switch to $to failed"; break; }
+  kigae switch yomichi --now >/dev/null 2>&1 || { bad "cycle $i: back failed"; break; }
   same_home 2>/dev/null || { bad "cycle $i: home differs after the round trip"; break; }
 done
 check 'back_to_base' "12 round trips: home identical, stash empty, state clean"
 check '[ "$(ls "$S" | grep -v -e "^lock$" -e "^history.log$" -e "^stash$" -e "^backups$" -e "^just-switched$" -e "^switched-at$")" = "" ]' "the state folder holds nothing else after many switches"
-dots switch alpha --now >/dev/null 2>&1; a=$(snap "$HOME")
-dots switch alpha --now >/dev/null 2>&1; rc=$?
+kigae switch alpha --now >/dev/null 2>&1; a=$(snap "$HOME")
+kigae switch alpha --now >/dev/null 2>&1; rc=$?
 check '[ $rc -eq 0 ] && same_as "$a"' "switching to the profile you are on changes nothing"
-dots switch yomichi --now >/dev/null 2>&1
+kigae switch yomichi --now >/dev/null 2>&1
 
 # ---------------------------------------------------------------------------------------------------------------
 section "6. invalid profiles and paths are refused, and nothing changes"
@@ -172,83 +173,84 @@ fresh
 refused() {  # refused <description> <profile lines...>: a profile with these lines must be refused untouched
   local d=$1; shift
   printf '%s\n' "$@" > "$T/profiles/bad"
-  dots switch bad --now >/dev/null 2>&1; local rc=$?
+  kigae switch bad --now >/dev/null 2>&1; local rc=$?
   check '[ $rc -ne 0 ] && same_home 2>/dev/null && state_clean && outside_untouched' "refused: $d"
-  dots check bad >/dev/null 2>&1 && bad "dots check passes: $d"
+  kigae check bad >/dev/null 2>&1 && bad "kigae check passes: $d"
   rm -f "$T/profiles/bad"
 }
-refused "a path outside \$HOME (../)"          '../escape $DOTS_HOME/alpha/x'
-refused "a path climbing out (.config/../..)"  '.config/../../escape $DOTS_HOME/alpha/x'
-refused "an absolute path"                     '/tmp/escape $DOTS_HOME/alpha/x'
-refused "the whole .config folder"             '.config $DOTS_HOME/alpha/fish'
-refused "a path with a . part"                 '.config/./fish $DOTS_HOME/alpha/fish'
-refused "a path outside .config and .local/share" '.bashrc $DOTS_HOME/alpha/x'
-refused "dots' own state folder"               '.local/state/yomichi/dots/x $DOTS_HOME/alpha/x'
-refused "a path written through a link into the repo" '.config/repo-linked/new $DOTS_HOME/alpha/x'
-refused "the same path twice"                  '.config/foot $DOTS_HOME/alpha/foot' '.config/foot $DOTS_HOME/alpha/btop'
-refused "one path inside another"              '.config/caelestia $DOTS_HOME/alpha/fish' '.config/caelestia/hypr-user.lua $DOTS_HOME/alpha/user.lua'
+refused "a path outside \$HOME (../)"          '../escape $KIGAE_HOME/alpha/x'
+refused "a path climbing out (.config/../..)"  '.config/../../escape $KIGAE_HOME/alpha/x'
+refused "an absolute path"                     '/tmp/escape $KIGAE_HOME/alpha/x'
+refused "the whole .config folder"             '.config $KIGAE_HOME/alpha/fish'
+refused "a path with a . part"                 '.config/./fish $KIGAE_HOME/alpha/fish'
+refused "a path outside .config and .local/share" '.bashrc $KIGAE_HOME/alpha/x'
+refused "kigae's own state folder"               '.local/state/kigae/x $KIGAE_HOME/alpha/x'
+refused "a path written through a link into the repo" '.config/repo-linked/new $KIGAE_HOME/alpha/x'
+refused "the same path twice"                  '.config/foot $KIGAE_HOME/alpha/foot' '.config/foot $KIGAE_HOME/alpha/btop'
+refused "one path inside another"              '.config/caelestia $KIGAE_HOME/alpha/fish' '.config/caelestia/hypr-user.lua $KIGAE_HOME/alpha/user.lua'
 refused "a source outside the allowed roots"   '.config/foot /etc'
-refused "a relative source"                    '.config/foot alpha/foot'
-refused "a missing source"                     '.config/foot $DOTS_HOME/alpha/nope'
+refused "a relative source missing under the root" '.config/foot alpha/foot'
+refused "an unknown key"                       'nmae=typo' '.config/foot $KIGAE_HOME/alpha/foot'
+refused "a missing source"                     '.config/foot $KIGAE_HOME/alpha/nope'
 refused "a line with no source"                '.config/foot'
-refused "a stop= pattern that would match almost anything" 'stop=qs' '.config/foot $DOTS_HOME/alpha/foot'
-dots switch ../profiles/alpha --now >/dev/null 2>&1; rc=$?
+refused "a stop= pattern that would match almost anything" 'stop=qs' '.config/foot $KIGAE_HOME/alpha/foot'
+kigae switch ../profiles/alpha --now >/dev/null 2>&1; rc=$?
 check '[ $rc -ne 0 ] && same_home' "refused: a profile name with ../"
-mkdir -p "$T/sbx"; dots sandbox ../x "$T/sbx" >/dev/null 2>&1
-check '[ -z "$(ls -A "$T/sbx")" ]' "dots sandbox refuses a bad profile name"
+mkdir -p "$T/sbx"; kigae sandbox ../x "$T/sbx" >/dev/null 2>&1
+check '[ -z "$(ls -A "$T/sbx")" ]' "kigae sandbox refuses a bad profile name"
 echo '../../profiles/alpha' > "$S/pending"
-dots apply-pending >/dev/null 2>&1; rc=$?
+kigae apply-pending >/dev/null 2>&1; rc=$?
 check '[ $rc -ne 0 ] && same_home && [ ! -e "$S/pending" ]' "a bad name in the pending file is refused and dropped"
-check '! HOME=/ "$Y/bin/dots" switch alpha --now >/dev/null 2>&1' "refused: HOME=/"
+check '! HOME=/ "$Y/bin/kigae" switch alpha --now >/dev/null 2>&1' "refused: HOME=/"
 
 # A lost record must not turn alpha's links into "originals" that a later switch back would restore.
 fresh
-dots switch alpha --now >/dev/null 2>&1
+kigae switch alpha --now >/dev/null 2>&1
 rm -f "$S"/applied-alpha.tsv; a=$(snap "$HOME")
-dots switch alpha --now >/dev/null 2>&1; rc=$?
+kigae switch alpha --now >/dev/null 2>&1; rc=$?
 check '[ $rc -ne 0 ] && same_as "$a" && [ ! -e "$S/applied-alpha.tsv" ]' "paths already linked to a profile without a record: refused, nothing recorded"
 
 # ---------------------------------------------------------------------------------------------------------------
 section "7. permission errors"
 fresh
 chmod 555 "$HOME/.config/caelestia"; ORIG=$(snap "$HOME")
-dots switch alpha --now >/dev/null 2>&1; rc=$?
+kigae switch alpha --now >/dev/null 2>&1; rc=$?
 check '[ $rc -ne 0 ] && back_to_base' "a read-only folder holding a path: refused before anything moved"
 chmod 755 "$HOME/.config/caelestia"
 fresh
 chmod 500 "$HOME/.config/fish"; ORIG=$(snap "$HOME")
-dots switch alpha --now >/dev/null 2>&1; rc=$?
+kigae switch alpha --now >/dev/null 2>&1; rc=$?
 check '[ $rc -ne 0 ] && back_to_base' "a real folder that can't be moved (no write permission on it): refused"
 chmod 700 "$HOME/.config/fish"
 fresh
-dots status >/dev/null; chmod 555 "$S"
-dots switch alpha --now >/dev/null 2>&1; rc=$?
+kigae status >/dev/null; chmod 555 "$S"
+kigae switch alpha --now >/dev/null 2>&1; rc=$?
 chmod 755 "$S"
 check '[ $rc -ne 0 ] && same_home && state_clean' "a read-only state folder: refused, nothing changed"
 
 # Going back fails half way (the folder holding most paths turned read-only): every path not yet restored stays
 # recorded, and a later run finishes the job exactly.
 fresh
-dots switch alpha --now >/dev/null 2>&1
+kigae switch alpha --now >/dev/null 2>&1
 chmod 555 "$HOME/.config"
-dots switch yomichi --now >/dev/null 2>&1; rc=$?
-st=$(dots status 2>&1)
+kigae switch yomichi --now >/dev/null 2>&1; rc=$?
+st=$(kigae status 2>&1)
 chmod 755 "$HOME/.config"
 check '[ $rc -ne 0 ]' "a switch back that can't finish exits non-zero"
-check '[ "$(dots status --name)" = alpha ] && [ -s "$S/applied-alpha.tsv" ]' "what couldn't be restored is still recorded"
-check 'grep -qi "unfinished\|repair" <<<"$st"' "dots status says the switch is unfinished and how to repair it"
-dots repair >/dev/null 2>&1; rc=$?
-check '[ $rc -eq 0 ] && back_to_base' "dots repair then restores exactly"
+check '[ "$(kigae status --name)" = alpha ] && [ -s "$S/applied-alpha.tsv" ]' "what couldn't be restored is still recorded"
+check 'grep -qi "unfinished\|repair" <<<"$st"' "kigae status says the switch is unfinished and how to repair it"
+kigae repair >/dev/null 2>&1; rc=$?
+check '[ $rc -eq 0 ] && back_to_base' "kigae repair then restores exactly"
 
 # ---------------------------------------------------------------------------------------------------------------
 section "8. errors and interruptions at every step"
-# DOTS_FAULT=fail@N makes the Nth filesystem step fail; kill@N kills dots with SIGKILL there (power cut, OOM);
+# KIGAE_FAULT=fail@N makes the Nth filesystem step fail; kill@N kills dots with SIGKILL there (power cut, OOM);
 # term@N sends SIGTERM (logout, Ctrl+C). Every step of every kind of switch is tried.
 faults() {  # faults <kind> <setup cmd> <switch args> <expectation after the run>
   local kind=$1 setup=$2 args=$3 expect=$4 n rc tried=0
   for n in $(seq 1 120); do
     fresh; eval "$setup" >/dev/null 2>&1
-    (DOTS_FAULT=$kind@$n "$Y/bin/dots" $args >/dev/null 2>&1; exit $?) 2>/dev/null; rc=$?
+    (KIGAE_FAULT=$kind@$n "$Y/bin/kigae" $args >/dev/null 2>&1; exit $?) 2>/dev/null; rc=$?
     [ "$rc" -eq 0 ] && break                      # past the last step: the run finished
     tried=$n
     if ! eval "$expect"; then bad "$kind@$n during '$args' (after: $setup): $expect"; return; fi
@@ -256,15 +258,15 @@ faults() {  # faults <kind> <setup cmd> <switch args> <expectation after the run
   [ "$tried" -gt 3 ] && ok "$kind at each of the $tried steps of '$args' ($setup)" || bad "$kind: only $tried steps seen in '$args'"
 }
 faults fail ":"                                 "switch alpha --now"   'back_to_base'
-faults fail "dots switch alpha --now"           "switch beta --now"    'back_to_base 2>/dev/null || { dots repair >/dev/null 2>&1 && back_to_base; }'
-faults fail "dots switch alpha --now"           "switch yomichi --now" '{ [ "$(dots status --name)" = yomichi ] && back_to_base; } || { dots repair >/dev/null 2>&1 && back_to_base; }'
+faults fail "kigae switch alpha --now"           "switch beta --now"    'back_to_base 2>/dev/null || { kigae repair >/dev/null 2>&1 && back_to_base; }'
+faults fail "kigae switch alpha --now"           "switch yomichi --now" '{ [ "$(kigae status --name)" = yomichi ] && back_to_base; } || { kigae repair >/dev/null 2>&1 && back_to_base; }'
 faults term ":"                                 "switch alpha --now"   'back_to_base'
-faults term "dots switch alpha --now"           "switch yomichi --now" 'dots repair >/dev/null 2>&1; back_to_base'
-faults kill ":"                                 "switch alpha --now"   'dots repair >/dev/null 2>&1; back_to_base'
-faults kill "dots switch alpha --now"           "switch beta --now"    'dots repair >/dev/null 2>&1; back_to_base'
-faults kill "dots switch alpha --now"           "switch yomichi --now" 'dots repair >/dev/null 2>&1; back_to_base'
+faults term "kigae switch alpha --now"           "switch yomichi --now" 'kigae repair >/dev/null 2>&1; back_to_base'
+faults kill ":"                                 "switch alpha --now"   'kigae repair >/dev/null 2>&1; back_to_base'
+faults kill "kigae switch alpha --now"           "switch beta --now"    'kigae repair >/dev/null 2>&1; back_to_base'
+faults kill "kigae switch alpha --now"           "switch yomichi --now" 'kigae repair >/dev/null 2>&1; back_to_base'
 # After a kill, the next switch recovers first on its own (no repair needed) and then works.
-faults kill ":"                                 "switch alpha --now"   'dots switch alpha --now >/dev/null 2>&1 && is_alpha && dots switch yomichi --now >/dev/null 2>&1 && back_to_base'
+faults kill ":"                                 "switch alpha --now"   'kigae switch alpha --now >/dev/null 2>&1 && is_alpha && kigae switch yomichi --now >/dev/null 2>&1 && back_to_base'
 # The session loop recovers before starting Hyprland: a switch killed half way is undone at the next login.
 mkdir -p "$T/fakebin"
 cat > "$T/fakebin/start-hyprland" <<'EOF'
@@ -273,208 +275,210 @@ readlink "$HOME/.config/hypr" >> "$T/hypr-seen"; exit 0
 EOF
 chmod +x "$T/fakebin/start-hyprland"
 fresh; mkdir -p "$S"; echo alpha > "$S/pending"
-(DOTS_FAULT=kill@5 "$Y/bin/dots" apply-pending >/dev/null 2>&1; exit $?) 2>/dev/null
-T=$T PATH="$T/fakebin:$PATH" DOTS_QUICK=0 "$Y/bin/yomichi-session" >/dev/null 2>&1
+(KIGAE_FAULT=kill@5 "$Y/bin/kigae" apply-pending >/dev/null 2>&1; exit $?) 2>/dev/null
+T=$T PATH="$T/fakebin:$PATH" KIGAE_QUICK=0 "$Y/bin/kigae-session" >/dev/null 2>&1
 check '[ "$(head -1 "$T/hypr-seen" 2>/dev/null)" = "$T/repo/config/hypr" ] && back_to_base' "a switch killed half way is undone before the next Hyprland starts"
 
 # ---------------------------------------------------------------------------------------------------------------
 section "concurrency, drift, stop= safety"
 fresh
-DOTS_FAULT=slow dots switch alpha --now >/dev/null 2>&1 & p1=$!
-DOTS_FAULT=slow dots switch alpha --now >/dev/null 2>&1 & p2=$!
+KIGAE_FAULT=slow kigae switch alpha --now >/dev/null 2>&1 & p1=$!
+KIGAE_FAULT=slow kigae switch alpha --now >/dev/null 2>&1 & p2=$!
 wait $p1; r1=$?; wait $p2; r2=$?
 check '[ $r1 -eq 0 ] && [ $r2 -eq 0 ] && is_alpha' "two switches at once (double key press): one waits, both end on alpha"
-dots switch yomichi --now >/dev/null 2>&1
+kigae switch yomichi --now >/dev/null 2>&1
 check 'back_to_base' "and switching back still restores the true originals"
 
 # The user replaced a path while the profile was active: theirs is kept, the original stays in the stash.
 fresh
-dots switch alpha --now >/dev/null 2>&1
+kigae switch alpha --now >/dev/null 2>&1
 st=$(stashdir)
 rm "$HOME/.config/fish"; mkdir "$HOME/.config/fish"; echo theirs > "$HOME/.config/fish/config.fish"
-dots switch yomichi --now >/dev/null 2>"$T/err"; rc=$?
+kigae switch yomichi --now >/dev/null 2>"$T/err"; rc=$?
 check '[ $rc -eq 3 ] && [ "$(cat "$HOME/.config/fish/config.fish")" = theirs ]' "a path changed while active is kept, exit 3"
 check '[ "$(snap "$st/.config/fish")" = "$ORIG_FISH" ] && grep -q "$st/.config/fish" "$T/err"' "its original stays in the stash and the message says where"
 check 'state_clean && links_to .config/hypr "$T/repo/config/hypr" && [ "$(cat "$HOME/.config/starship.toml")" = "my star" ]' "everything else is restored and the state is clean"
 # An empty folder inside an original kept in the stash is data too: later switches must not tidy it away.
 fresh
 mkdir "$HOME/.config/fish/empty"
-dots switch alpha --now >/dev/null 2>&1
+kigae switch alpha --now >/dev/null 2>&1
 st=$(stashdir)
 rm "$HOME/.config/fish"; mkdir "$HOME/.config/fish"
-dots switch yomichi --now >/dev/null 2>&1; dots switch beta --now >/dev/null 2>&1; dots switch yomichi --now >/dev/null 2>&1
+kigae switch yomichi --now >/dev/null 2>&1; kigae switch beta --now >/dev/null 2>&1; kigae switch yomichi --now >/dev/null 2>&1
 check '[ -d "$st/.config/fish/empty" ] && [ -f "$st/.config/fish/config.fish" ]' "a kept original keeps its empty folders through later switches"
 
 # stop= patterns never end dots itself (a pattern matching its own command line used to kill the switch half way)
 fresh
-printf '%s\n' 'stop=bin/dots switch' '.config/foot $DOTS_HOME/alpha/foot' > "$T/profiles/selfstop"
-dots switch selfstop --now >/dev/null 2>&1
-dots switch yomichi --now >/dev/null 2>&1; rc=$?
-check '[ $rc -eq 0 ] && back_to_base' "a stop= pattern matching dots' own command line doesn't kill the switch"
+printf '%s\n' 'stop=bin/kigae switch' '.config/foot $KIGAE_HOME/alpha/foot' > "$T/profiles/selfstop"
+kigae switch selfstop --now >/dev/null 2>&1
+kigae switch yomichi --now >/dev/null 2>&1; rc=$?
+check '[ $rc -eq 0 ] && back_to_base' "a stop= pattern matching kigae's own command line doesn't kill the switch"
 
 # leaving a profile ends its stop= apps (inside the sandbox's PID namespace: only our own sleep exists)
 fresh
-dots switch alpha --now >/dev/null 2>&1
-bash -c "exec -a dots-safety-alpha-app sleep 300" & app=$!
+kigae switch alpha --now >/dev/null 2>&1
+bash -c "exec -a kigae-safety-alpha-app sleep 300" & app=$!
 sleep 0.2
-DOTS_NO_STOP= dots switch yomichi --now >/dev/null 2>&1
+KIGAE_NO_STOP= kigae switch yomichi --now >/dev/null 2>&1
 sleep 0.2
 check '! kill -0 $app 2>/dev/null' "leaving a profile ends its stop= apps"
 kill $app 2>/dev/null; wait $app 2>/dev/null
 
 # ---------------------------------------------------------------------------------------------------------------
 section "11. the plan is what runs"
-# `dots plan --raw` before a switch must list exactly the steps the switch then carries out (DOTS_TRACE logs each
+# `kigae plan --raw` before a switch must list exactly the steps the switch then carries out (KIGAE_TRACE logs each
 # executed plan line), for every kind of switch: in, out, profile to profile, a changed path, an unfinished switch.
 STEPS='^(restore|mkdir|stash|link)\b'
 plan_is_run() {  # plan_is_run <description> <setup> <profile>
   local d=$1 setup=$2 p=$3 planned ran
   fresh; eval "$setup" >/dev/null 2>&1
-  planned=$(dots plan "$p" --raw 2>/dev/null | grep -E "$STEPS")
+  planned=$(kigae plan "$p" --raw 2>/dev/null | grep -E "$STEPS")
   rm -f "$T/trace"
-  DOTS_TRACE=$T/trace dots switch "$p" --now >/dev/null 2>&1
+  KIGAE_TRACE=$T/trace kigae switch "$p" --now >/dev/null 2>&1
   ran=$(cat "$T/trace" 2>/dev/null)
   if [ -n "$ran" ] && [ "$planned" = "$ran" ]; then ok "plan == executed steps: $d"
   else bad "plan == executed steps: $d"; diff <(echo "$planned") <(echo "$ran") | head -8; fi
 }
 plan_is_run "base -> alpha"                    ":"                                          alpha
 plan_is_run "base -> beta"                     ":"                                          beta
-plan_is_run "alpha -> base"                    "dots switch alpha --now"                    yomichi
-plan_is_run "alpha -> beta (predicted after leaving alpha)" "dots switch alpha --now"       beta
-plan_is_run "beta -> alpha"                    "dots switch beta --now"                     alpha
+plan_is_run "alpha -> base"                    "kigae switch alpha --now"                    yomichi
+plan_is_run "alpha -> beta (predicted after leaving alpha)" "kigae switch alpha --now"       beta
+plan_is_run "beta -> alpha"                    "kigae switch beta --now"                     alpha
 plan_is_run "alpha -> base with a path changed meanwhile" \
-  'dots switch alpha --now; rm "$HOME/.config/fish"; mkdir "$HOME/.config/fish"; echo x > "$HOME/.config/newparent/deep/y"' yomichi
+  'kigae switch alpha --now; rm "$HOME/.config/fish"; mkdir "$HOME/.config/fish"; echo x > "$HOME/.config/newparent/deep/y"' yomichi
 plan_is_run "an unfinished (killed) switch, then beta" \
-  '(DOTS_FAULT=kill@6 "$Y/bin/dots" switch alpha --now; exit 0) 2>/dev/null' beta
+  '(KIGAE_FAULT=kill@6 "$Y/bin/kigae" switch alpha --now; exit 0) 2>/dev/null' beta
 plan_is_run "a killed switch back, then alpha" \
-  'dots switch alpha --now; (DOTS_FAULT=kill@4 "$Y/bin/dots" switch yomichi --now; exit 0) 2>/dev/null' alpha
+  'kigae switch alpha --now; (KIGAE_FAULT=kill@4 "$Y/bin/kigae" switch yomichi --now; exit 0) 2>/dev/null' alpha
 fresh
-check '[ "$(dots plan alpha --raw | grep -c "^mkdir")" = 2 ] && dots plan alpha --raw | tail -2 | grep -q "^link	.config/hypr	"' "the plan creates both new folders and links ~/.config/hypr last"
+check '[ "$(kigae plan alpha --raw | grep -c "^mkdir")" = 2 ] && kigae plan alpha --raw | tail -2 | grep -q "^link	.config/hypr	"' "the plan creates both new folders and links ~/.config/hypr last"
 
 section "12. a dry run changes nothing"
-DRYOUT=/tmp/dots-dry.out   # outside $T, which snapall covers
+DRYOUT=/tmp/kigae-dry.out   # outside $T, which snapall covers
 snapall() { (cd "$T" && find . -printf '%p\t%y\t%m\t%l\t%s\n' | LC_ALL=C sort); }   # everything: home, state, repo, sources
 dry_same() {  # dry_same <description> <args>: the run changes nothing at all
   local before after rc
-  before=$(snapall); dots switch $2 >"$DRYOUT" 2>&1; rc=$?; after=$(snapall)
+  before=$(snapall); kigae switch $2 >"$DRYOUT" 2>&1; rc=$?; after=$(snapall)
   check '[ "$before" = "$after" ]' "dry run changes nothing: $1"
   return $rc
 }
-fresh; dots status >/dev/null
+fresh; kigae status >/dev/null
 dry_same "base -> alpha" "alpha --now --dry-run"; rc=$?
 check '[ $rc -eq 0 ]' "a dry run that would work exits 0"
 check 'grep -q "will put aside ~/.config/fish (real folder, 2 files, " "$DRYOUT" && grep -q "will link ~/.config/hypr → $T/src/alpha/hypr (now: link to $T/repo/config/hypr)" "$DRYOUT"' "the dry run says what it would put aside and link, in words"
 check 'grep -q "will create ~/.config/newparent/" "$DRYOUT" && grep -q "Back up first" "$DRYOUT"' "the dry run mentions new folders and the first-use backup"
-dots switch alpha --now >/dev/null 2>&1
+kigae switch alpha --now >/dev/null 2>&1
 dry_same "alpha -> beta" "beta --now --dry-run"
-check 'grep -q "will put back ~/.config/fish from the stash (real folder" "$DRYOUT" && grep -q "will put aside ~/.config/starship.toml (real file" "$DRYOUT" && grep -q "will stop: dots-safety-alpha-app" "$DRYOUT"' "a profile-to-profile dry run predicts the second half"
+check 'grep -q "will put back ~/.config/fish from the stash (real folder" "$DRYOUT" && grep -q "will put aside ~/.config/starship.toml (real file" "$DRYOUT" && grep -q "will stop: kigae-safety-alpha-app" "$DRYOUT"' "a profile-to-profile dry run predicts the second half"
 dry_same "alpha -> base" "yomichi --now --dry-run"
-printf '%s\n' '.config/foot $DOTS_HOME/alpha/nope' > "$T/profiles/bad"
+printf '%s\n' '.config/foot $KIGAE_HOME/alpha/nope' > "$T/profiles/bad"
 dry_same "a refused profile" "bad --now --dry-run"; rc=$?
 check '[ $rc -ne 0 ] && grep -q "^won.t switch: .*missing" "$DRYOUT"' "a dry run of a refused switch says why and exits non-zero"
 rm -f "$T/profiles/bad"
 dry_same "without the session loop" "beta --dry-run"; rc=$?
 check '[ $rc -ne 0 ] && grep -q "session loop" "$DRYOUT"' "a dry run outside the session loop says it would be refused"
-dots switch yomichi --now >/dev/null 2>&1
-dry_same "dots plan" "alpha --now --dry-run"
-before=$(snapall); dots plan alpha >/dev/null 2>&1; dots plan alpha --raw >/dev/null 2>&1
-check '[ "$before" = "$(snapall)" ]' "dots plan changes nothing"
+kigae switch yomichi --now >/dev/null 2>&1
+dry_same "kigae plan" "alpha --now --dry-run"
+before=$(snapall); kigae plan alpha >/dev/null 2>&1; kigae plan alpha --raw >/dev/null 2>&1
+check '[ "$before" = "$(snapall)" ]' "kigae plan changes nothing"
 
 section "13. the confirm prompt"
 if command -v script >/dev/null && script -qec true /dev/null </dev/null >/dev/null 2>&1; then
   fresh
-  printf 'n\n' | DOTS_YES= script -qec "'$Y/bin/dots' switch alpha --now" /dev/null >"$T/tty" 2>&1
+  printf 'n\n' | KIGAE_YES= script -qec "'$Y/bin/kigae' switch alpha --now" /dev/null >"$T/tty" 2>&1
   check 'same_home && grep -q "Switch? \[y/N\]" "$T/tty" && grep -q "will link" "$T/tty"' "from a terminal: shows the plan, asks, and 'n' changes nothing"
-  printf 'y\n' | DOTS_YES= script -qec "'$Y/bin/dots' switch alpha --now" /dev/null >/dev/null 2>&1
+  printf 'y\n' | KIGAE_YES= script -qec "'$Y/bin/kigae' switch alpha --now" /dev/null >/dev/null 2>&1
   check 'is_alpha' "from a terminal: 'y' switches"
-  printf '' | DOTS_YES= script -qec "'$Y/bin/dots' switch yomichi --now --yes" /dev/null >"$T/tty" 2>&1
+  printf '' | KIGAE_YES= script -qec "'$Y/bin/kigae' switch yomichi --now --yes" /dev/null >"$T/tty" 2>&1
   check 'back_to_base && ! grep -q "Switch?" "$T/tty"' "--yes skips the question"
 else
   bad "no pseudo-terminal in the sandbox (script); the prompt wasn't tested"
 fi
 fresh
-DOTS_YES= dots switch alpha --now </dev/null >"$T/out" 2>&1
+KIGAE_YES= kigae switch alpha --now </dev/null >"$T/out" 2>&1
 check 'is_alpha && ! grep -q "Switch?" "$T/out"' "without a terminal (key binds, the session loop) it never asks"
-dots switch yomichi --now >/dev/null 2>&1
+kigae switch yomichi --now >/dev/null 2>&1
 
 section "14. init, backups, verify, restore"
 fresh
-dots init >"$T/out" 2>&1; rc=$?
-check '[ $rc -eq 0 ] && [ "$(sed -n "s/^base=//p" "$HOME/.config/dots/config")" = yomichi ]' "dots init writes the config (base=yomichi where that profile exists)"
+rm -f "$HOME/.config/kigae/config"
+kigae init >"$T/out" 2>&1; rc=$?
+check '[ $rc -eq 0 ] && [ "$(sed -n "s/^base=//p" "$HOME/.config/kigae/config")" = home ]' "kigae init without a config writes base=home (no yomichi fallback any more)"
+printf 'base=yomichi\n' > "$HOME/.config/kigae/config"
 bk=$(ls "$S"/backups/*-init.tar 2>/dev/null | head -1)
 check '[ -n "$bk" ] && [ -f "${bk%.tar}.manifest" ] && [ "$(stat -c %a "$S/backups")" = 700 ]' "it makes a backup and a manifest in a private backups/ folder"
 check 'tar -tvf "$bk" | grep -q "^l.* .config/hypr -> $T/repo/config/hypr" && tar -tf "$bk" | grep -qx ".config/fish/config.fish"' "the backup holds real files, and links as links"
 check 'grep -q "^.config/fish/config.fish	f	600		[0-9a-f]\{64\}$" "${bk%.tar}.manifest" && grep -q "^.config/foot	-	-	-	-$" "${bk%.tar}.manifest"' "the manifest has snap()'s columns, and absent paths"
 ORIG=$(snap "$HOME"); ORIG_FULL=$(snapall)
-dots verify >/dev/null 2>&1; rc=$?
+kigae verify >/dev/null 2>&1; rc=$?
 check '[ $rc -eq 0 ]' "verify right after init: no differences"
-dots switch alpha --now >/dev/null 2>&1
+kigae switch alpha --now >/dev/null 2>&1
 check '[ -n "$(ls "$S"/backups/*-first-alpha.tar 2>/dev/null)" ] && tar -tf "$(ls "$S"/backups/*-first-alpha.tar)" | grep -qx ".config/starship.toml"' "the first switch to a profile backs up its paths first"
-dots verify >/dev/null 2>&1; rc=$?
+kigae verify >/dev/null 2>&1; rc=$?
 check '[ $rc -eq 2 ]' "verify refuses while a profile is active"
-dots switch beta --now >/dev/null 2>&1; dots switch alpha --now >/dev/null 2>&1; dots switch yomichi --now >/dev/null 2>&1
+kigae switch beta --now >/dev/null 2>&1; kigae switch alpha --now >/dev/null 2>&1; kigae switch yomichi --now >/dev/null 2>&1
 check '[ "$(ls "$S"/backups/*-first-alpha.tar | wc -l)" = 1 ]' "later switches don't back up again"
-dots verify >"$T/out" 2>&1; rc=$?
+kigae verify >"$T/out" 2>&1; rc=$?
 check '[ $rc -eq 0 ]' "verify after several switches: the home matches the manifest"
 echo extra >> "$HOME/.config/fish/config.fish"; chmod 644 "$HOME/.config/starship.toml"; rm "$HOME/.config/btop"; mkdir -p "$HOME/.config/foot"
-dots verify >"$T/out" 2>&1; rc=$?
+kigae verify >"$T/out" 2>&1; rc=$?
 check '[ $rc -eq 1 ] && grep -q "^~/.config/fish/config.fish: content changed" "$T/out" && grep -q "^~/.config/starship.toml: mode now 644 (was 640)" "$T/out"' "verify finds a changed file and a changed mode"
 check 'grep -q "^~/.config/btop: now nothing (was a link)" "$T/out" && grep -q "^~/.config/foot: now a folder (was nothing)" "$T/out"' "verify finds a removed link and a new folder"
 # restore-backup: asks first, refuses without a terminal, then puts the backup back byte for byte
 echo changed > "$HOME/.config/caelestia/hypr-user.lua"; echo new > "$HOME/.config/fish/new"
 mutated=$(snap "$HOME")
-dots restore-backup "$bk" </dev/null >/dev/null 2>&1; rc=$?
+kigae restore-backup "$bk" </dev/null >/dev/null 2>&1; rc=$?
 check '[ $rc -ne 0 ] && same_as "$mutated"' "restore-backup without --yes and without a terminal refuses, nothing changes"
-dots switch alpha --now >/dev/null 2>&1; a=$(snap "$HOME")
-dots restore-backup "$bk" --yes >/dev/null 2>&1; rc=$?
+kigae switch alpha --now >/dev/null 2>&1; a=$(snap "$HOME")
+kigae restore-backup "$bk" --yes >/dev/null 2>&1; rc=$?
 check '[ $rc -ne 0 ] && same_as "$a"' "restore-backup refuses while a profile is active"
-dots switch yomichi --now >/dev/null 2>&1
-dots restore-backup "${bk##*/}" --yes >"$T/out" 2>&1; rc=$?
+kigae switch yomichi --now >/dev/null 2>&1
+kigae restore-backup "${bk##*/}" --yes >"$T/out" 2>&1; rc=$?
 check '[ $rc -eq 0 ] && same_home' "restore-backup puts the init backup back byte for byte (contents, modes, links, absent paths)"
-check 'grep -q "match the backup" "$T/out" && dots verify >/dev/null 2>&1' "it says the result matches, and verify agrees"
+check 'grep -q "match the backup" "$T/out" && kigae verify >/dev/null 2>&1' "it says the result matches, and verify agrees"
 aside=$(find "$S/stash" -maxdepth 1 -name "*-restore.*" | head -1)
 check '[ "$(cat "$aside/.config/fish/new" 2>/dev/null)" = new ] && [ -d "$aside/.config/foot" ]' "what was there before is moved to the stash, not deleted"
-dots switch alpha --now >/dev/null 2>&1; dots switch yomichi --now >/dev/null 2>&1
+kigae switch alpha --now >/dev/null 2>&1; kigae switch yomichi --now >/dev/null 2>&1
 check '[ -d "$aside/.config/foot" ]' "and later switches leave it alone (its empty folder too)"
 # a fresh home where the tar was written from: also restores a home that lost everything
-fresh; dots init >/dev/null 2>&1; bk=$(ls "$S"/backups/*-init.tar | head -1); ORIG=$(snap "$HOME")
+fresh; kigae init >/dev/null 2>&1; bk=$(ls "$S"/backups/*-init.tar | head -1); ORIG=$(snap "$HOME")
 rm -rf "$HOME/.config/fish" "$HOME/.config/starship.toml" "$HOME/.config/btop" "$HOME/.config/caelestia"
-dots restore-backup "$bk" --yes >/dev/null 2>&1; rc=$?
+kigae restore-backup "$bk" --yes >/dev/null 2>&1; rc=$?
 check '[ $rc -eq 0 ] && same_home' "restore-backup rebuilds deleted folders and files exactly"
-check '! dots restore-backup /etc/passwd --yes >/dev/null 2>&1 && ! dots restore-backup nope.tar --yes >/dev/null 2>&1' "restore-backup refuses files that aren't dots backups"
+check '! kigae restore-backup /etc/passwd --yes >/dev/null 2>&1 && ! kigae restore-backup nope.tar --yes >/dev/null 2>&1' "restore-backup refuses files that aren't kigae backups"
 
 section "15. base=home: a setup without yomichi"
 fresh
-rm -f "$T/profiles/yomichi"
-check '[ "$(dots status --base)" = home ] && [ "$(dots status --name)" = home ]' "without a yomichi profile or a config, the base is home"
-check 'grep -q "^\* home  *Your setup$" <<<"$(dots list)"' "dots list shows it as Your setup"
-dots init >/dev/null 2>&1
-check '[ "$(sed -n "s/^base=//p" "$HOME/.config/dots/config")" = home ]' "dots init writes base=home"
+rm -f "$T/profiles/yomichi" "$HOME/.config/kigae/config"
+check '[ "$(kigae status --base)" = home ] && [ "$(kigae status --name)" = home ]' "without a yomichi profile or a config, the base is home"
+check 'grep -q "^\* home  *Your setup$" <<<"$(kigae list)"' "kigae list shows it as Your setup"
+kigae init >/dev/null 2>&1
+check '[ "$(sed -n "s/^base=//p" "$HOME/.config/kigae/config")" = home ]' "kigae init writes base=home"
 ORIG=$(snap "$HOME")
-dots switch alpha --now >/dev/null 2>&1; rc=$?
+kigae switch alpha --now >/dev/null 2>&1; rc=$?
 check '[ $rc -eq 0 ] && is_alpha' "home -> alpha"
-dots switch home --now >/dev/null 2>&1; rc=$?
-check '[ $rc -eq 0 ] && same_home && stash_empty && state_clean && [ "$(dots status --name)" = home ]' "alpha -> home restores exactly"
-dots switch beta --now >/dev/null 2>&1; dots fallback >/dev/null 2>&1
-check 'same_home && [ "$(dots status --name)" = home ]' "fallback lands on home"
-(DOTS_FAULT=kill@5 "$Y/bin/dots" switch alpha --now >/dev/null 2>&1; exit 0) 2>/dev/null
-dots repair >/dev/null 2>&1
-check 'same_home && state_clean && [ "$(dots status --name)" = home ]' "a killed switch is repaired back to home"
-check 'dots verify >/dev/null 2>&1' "verify on home: no differences after all that"
-printf 'base=alpha\n' > "$HOME/.config/dots/config"
-check '! dots status >/dev/null 2>&1' "a config naming a profile that owns paths as the base is refused"
-printf 'base=../x\n' > "$HOME/.config/dots/config"
-check '! dots status >/dev/null 2>&1' "a config with a bad base name is refused"
-printf 'base=home\n' > "$HOME/.config/dots/config"
-printf '%s\n' '.config/dots/config $DOTS_HOME/alpha/x' > "$T/profiles/bad"
-dots switch bad --now >/dev/null 2>&1; rc=$?
-check '[ $rc -ne 0 ] && [ "$(cat "$HOME/.config/dots/config")" = base=home ]' "a profile can't take over dots' own config"
+kigae switch home --now >/dev/null 2>&1; rc=$?
+check '[ $rc -eq 0 ] && same_home && stash_empty && state_clean && [ "$(kigae status --name)" = home ]' "alpha -> home restores exactly"
+kigae switch beta --now >/dev/null 2>&1; kigae fallback >/dev/null 2>&1
+check 'same_home && [ "$(kigae status --name)" = home ]' "fallback lands on home"
+(KIGAE_FAULT=kill@5 "$Y/bin/kigae" switch alpha --now >/dev/null 2>&1; exit 0) 2>/dev/null
+kigae repair >/dev/null 2>&1
+check 'same_home && state_clean && [ "$(kigae status --name)" = home ]' "a killed switch is repaired back to home"
+check 'kigae verify >/dev/null 2>&1' "verify on home: no differences after all that"
+printf 'base=alpha\n' > "$HOME/.config/kigae/config"
+check '! kigae status >/dev/null 2>&1' "a config naming a profile that owns paths as the base is refused"
+printf 'base=../x\n' > "$HOME/.config/kigae/config"
+check '! kigae status >/dev/null 2>&1' "a config with a bad base name is refused"
+printf 'base=home\n' > "$HOME/.config/kigae/config"
+printf '%s\n' '.config/kigae/config $KIGAE_HOME/alpha/x' > "$T/profiles/bad"
+kigae switch bad --now >/dev/null 2>&1; rc=$?
+check '[ $rc -ne 0 ] && [ "$(cat "$HOME/.config/kigae/config")" = base=home ]' "a profile can't take over kigae's own config"
 rm -f "$T/profiles/bad"
 
 # ---------------------------------------------------------------------------------------------------------------
 section "10. nothing outside the sandbox was reachable"
-check '[ ! -s "$SANDBOX_CALLS" ] || ! grep -qE "^(hyprctl|systemd-run|qs) " "$SANDBOX_CALLS"' "dots never called hyprctl, qs or systemd-run in these tests"
+check '[ ! -s "$SANDBOX_CALLS" ] || ! grep -qE "^(hyprctl|systemd-run|qs) " "$SANDBOX_CALLS"' "kigae never called hyprctl, qs or systemd-run in these tests"
 
 chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"
-echo "dots safety: $PASS passed, $FAIL failed"
+echo "kigae safety: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

@@ -1,6 +1,0 @@
-# The base profile on this machine: tsukiyo (github.com/Izuulo/tsukiyo), the Caelestia-based desktop, linked by its
-# own ./install.sh. It owns no paths: "switching to tsukiyo" undoes the active profile, and every recovery lands here.
-# ~/.config/dots/config names it (base=tsukiyo, written by `dots init --base tsukiyo`).
-name=tsukiyo
-# the splash waits for Caelestia's bar/frame layers before it fades out
-ready=^caelestia-

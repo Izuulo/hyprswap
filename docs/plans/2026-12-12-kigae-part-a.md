@@ -41,7 +41,7 @@ Spec: `docs/specs/2026-12-12-kigae-design.md`. Background (not committed): `docs
   leave that checkout on another branch, and never sweep in its uncommitted files.
 - Names: command `kigae`; loop `kigae-session`; state `${XDG_STATE_HOME:-~/.local/state}/kigae`; config
   `${XDG_CONFIG_HOME:-~/.config}/kigae/config`; profiles `~/.config/kigae/profiles/`; fetched sources
-  `$KIGAE_HOME` (default `~/.local/share/kigae`); session marker `KIGAE_SESSION`; every test/env variable
+  `$KIGAE_HOME` (default `~/.local/share/kigae/sources`); session marker `KIGAE_SESSION`; every test/env variable
   `KIGAE_*`.
 
 ## File structure (after part A)
@@ -73,7 +73,7 @@ K          kigae's checkout (was Y): $(cd "$(dirname "$(readlink -f "$0")")/.." 
 CONFD      ${XDG_CONFIG_HOME:-$HOME/.config}/kigae
 PROFILES   ${KIGAE_PROFILES:-$CONFD/profiles}
 S          ${XDG_STATE_HOME:-$HOME/.local/state}/kigae
-KIGAE_HOME ${KIGAE_HOME:-$HOME/.local/share/kigae}   (exported)
+KIGAE_HOME ${KIGAE_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/kigae/sources}   (exported; was .../kigae until the final review)
 OLD_S      ${XDG_STATE_HOME:-$HOME/.local/state}/yomichi/dots   (Task 7 only)
 OLD_CONFD  ${XDG_CONFIG_HOME:-$HOME/.config}/dots               (Task 7 only)
 SECRETS_WANT  secrets= from $CONFD/config, empty = gate off      (Task 6)
@@ -1381,6 +1381,10 @@ Then use the ccd_pr tools (`get_status`, `bind_pr`), and ask Finn to review. Do 
 Only after the PR is merged. Every step says what it changes, and Finn approves it before it runs. Each step is
 rehearsed in `in_overlay` first. Real switches and logouts are Finn's.
 
+Fetched sources (`$KIGAE_HOME`) default to `~/.local/share/kigae/sources`, not `~/.local/share/kigae` (that is where
+`make install` puts kigae's own share files). Any `$KIGAE_HOME/...` source a profile names, and anything an
+`install=` script fetches, goes there; nothing exists at either path on this machine yet.
+
 **Files (other repos, on branches with PRs):**
 - `~/tsukiyo`: create `kigae.profile`. Modify `hypr/hypr-user.lua` (keybind calls `kigae`, the layer rule
   `kigae-switch` next to `dots-switch`), `login/greeter/user-session.sh` (calls `kigae-session`),
@@ -1394,7 +1398,11 @@ rehearsed in `in_overlay` first. Real switches and logouts are Finn's.
 ```bash
 cd ~/Documents/projects/kigae && git switch main && git pull --ff-only
 . tests/lib/overlay.sh
-in_overlay sh -c "$PWD/bin/kigae migrate && $PWD/bin/kigae status && ls -la ~/.local/state/yomichi/ && cut -f3 ~/.local/state/kigae/forgotten/*.tsv | head -3"
+# bwrap's overlay can't rename a folder from the real home (EXDEV), so give the overlay its own copy of dots' state
+# first (the same prelude overlay_kigae uses); the real rename is only exercised by the live step below.
+in_overlay sh -c 'o=$HOME/.local/state/yomichi/dots; cp -a "$o" "$o.c" && rm -rf "$o" && mv -T "$o.c" "$o" &&
+  '"$PWD"'/bin/kigae migrate && '"$PWD"'/bin/kigae status && ls -la ~/.local/state/yomichi/ && cut -f3 ~/.local/state/kigae/forgotten/*.tsv | head -3'
+
 ls -d ~/.local/state/kigae 2>&1
 ```
 
@@ -1422,7 +1430,7 @@ dropped (e.g. `.config/hypr   config/hypr`), and its comment block kept. Generat
 diff <(sed 's|\$YOMICHI/||' ~/yomichi/config/dots/profiles/yomichi) <(tail -n +3 /tmp/claude-yomichi.profile) && echo same
 ```
 
-Rehearse in the overlay: write both files, `kigae migrate`, add the config lines, then
+Rehearse in the overlay (with the same copy prelude as Step 1): write both files, `kigae migrate`, add the config lines, then
 `kigae list; kigae plan yomichi; kigae check yomichi`.
 Expected: the plan lists the same 20 paths as `dots plan yomichi`, and `check` says `yomichi: ready to switch`.
 
