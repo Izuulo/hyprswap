@@ -29,24 +29,26 @@ live_fp() {
 }
 fp0=$(live_fp | sha256sum)
 
-step "greeter command under greetd's rules (tests/greeter.test.sh)"
-"$Y/tests/greeter.test.sh" || rc=1
+# The login screen is whichever repo ~/.config/quickshell/greeter links into (tsukiyo now); its repo has the test.
+G=$(readlink -f "$HOME/.config/quickshell/greeter"); GR=$(cd "$G/../.." && pwd)
+step "greeter command under greetd's rules (${GR##*/}/tests/greeter.test.sh)"
+"$GR/tests/greeter.test.sh" || rc=1
 step "dots and the session loop (tests/dots.test.sh, sandboxed)"
 "$Y/tests/dots.test.sh" || rc=1
 step "switch safety: backups, rollback, bad paths, permissions, every interruption (tests/dots-safety.test.sh, sandboxed)"
 "$Y/tests/dots-safety.test.sh" || rc=1
-step "installed login screen matches the repo"
-if diff -q <(sed "s/@GREETER_USER@/$(id -un)/" "$Y/shell/greeter/shell.qml") /var/lib/qs-greeter/shell.qml >/dev/null \
-   && diff -q "$Y/shell/greeter/user-session.sh" /var/lib/qs-greeter/user-session.sh >/dev/null; then
+step "installed login command matches the repo and runs the session loop"
+if diff -q "$G/user-session.sh" /var/lib/qs-greeter/user-session.sh >/dev/null \
+   && grep -q yomichi-session /var/lib/qs-greeter/user-session.sh; then
   echo "in sync"
 else
-  echo "OUT OF SYNC: run shell/greeter/sync.sh"; rc=1
+  echo "OUT OF SYNC or no session loop: run $G/sync.sh"; rc=1
 fi
 step "saved logins served by KWallet (dots secrets)"
 "$Y/bin/dots" secrets || rc=1
 for f in "$Y"/config/dots/profiles/*; do
   case $f in *.install) continue ;; esac
-  p=${f##*/}; [ "$p" = yomichi ] && continue
+  p=${f##*/}; [ "$p" = "$("$Y/bin/dots" status --base)" ] && continue
   step "dots check $p (Hyprland config + check= lines, headless)"
   "$Y/bin/dots" check "$p" || rc=1
 done
@@ -58,16 +60,24 @@ if [ "${1:-}" = --nested ]; then
     grep -vE '^ +(run|skip|nested:) ' <<<"$out"
   done
   # Switching both ways inside a running Hyprland must keep the monitors and leave no stray files: the old
-  # non-atomic, hypr-last deactivate let an auto-reload run Caelestia's config without hypr-user.lua (bug 5).
-  step "nested Hyprland: dots --now round trip keeps the monitors"
-  out=$("$Y/tests/dots-nested.sh" yomichi --exec "
-    export XDG_STATE_HOME=\$NESTED_HOME/.local/state DOTS_HOME=$HOME/.local/share/dots DOTS_NO_CHECKS=1 DOTS_NO_STOP=1 DOTS_NO_NOTIFY=1 DOTS_NO_SPLASH=1 DOTS_YES=1
-    $Y/bin/dots switch caelestia --now && sleep 1.5 && $Y/bin/dots switch yomichi --now && sleep 1.5
-    [ \"\$(readlink .config/hypr)\" = $Y/config/hypr ] || { echo 'FAIL  ~/.config/hypr not back on yomichi'; exit 1; }
-    ls .config/caelestia/hypr-*.lua 2>/dev/null && { echo 'FAIL  stray files left in .config/caelestia'; exit 1; }
-    echo 'links back, no stray files'" 2>&1) || rc=1
-  grep -vE '^ +(run|skip|nested:) ' <<<"$out"
-  grep -qE '^ *FAIL ' <<<"$out" && rc=1
+  # non-atomic, hypr-last deactivate let an auto-reload run a config without its hooks (bug 5).
+  base=$("$Y/bin/dots" status --base)
+  for f in "$Y"/config/dots/profiles/*; do
+    case $f in *.install) continue ;; esac
+    p=${f##*/}; [ "$p" = "$base" ] && continue
+    step "nested Hyprland: dots --now round trip $base -> $p -> $base keeps the monitors"
+    out=$("$Y/tests/dots-nested.sh" "$base" --exec "
+      export XDG_STATE_HOME=\$NESTED_HOME/.local/state DOTS_NO_CHECKS=1 DOTS_NO_STOP=1 DOTS_NO_NOTIFY=1 DOTS_NO_SPLASH=1 DOTS_YES=1
+      h0=\$(readlink .config/hypr)
+      $Y/bin/dots switch $p --now && sleep 1.5
+      [ \"\$($Y/bin/dots status --name)\" = $p ] || { echo 'FAIL  not on $p after the switch'; exit 1; }
+      $Y/bin/dots switch $base --now && sleep 1.5
+      [ \"\$(readlink .config/hypr)\" = \"\$h0\" ] || { echo 'FAIL  ~/.config/hypr not back on $base'; exit 1; }
+      [ -z \"\$(find .config .local -name '*.dots-tmp.*' -o -name '*.dots-new' 2>/dev/null)\" ] || { echo 'FAIL  stray temp links'; exit 1; }
+      echo 'links back, no stray files'" 2>&1) || rc=1
+    grep -vE '^ +(run|skip|nested:) ' <<<"$out"
+    grep -qE '^ *FAIL ' <<<"$out" && rc=1
+  done
 fi
 step "the live setup is exactly as before these tests"
 if [ "$(live_fp | sha256sum)" = "$fp0" ]; then echo "unchanged"; else echo "CHANGED: something touched the live setup"; rc=1; fi
