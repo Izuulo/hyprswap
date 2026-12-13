@@ -8,6 +8,9 @@
 #   otherwise (you logged out)                     -> done.
 export KIGAE_SESSION=1
 D=$(dirname "$(readlink -f "$0")")/kigae
+# Every kigae call gets a time limit, so Hyprland always starts: TERM after $KIGAE_STEP_TIMEOUT s (kigae then puts a
+# half-done switch back), KILL $KIGAE_STEP_KILL s later (the next run's recovery finishes it).
+k() { timeout -k "${KIGAE_STEP_KILL:-30}" "${KIGAE_STEP_TIMEOUT:-900}" "$D" "$@"; }
 ST=${XDG_STATE_HOME:-$HOME/.local/state}
 S=$ST/kigae
 OLD_S=$ST/yomichi/dots   # dots' state before kigae
@@ -18,17 +21,17 @@ loop_dir() { if [ -d "$OLD_S" ] && [ ! -L "$OLD_S" ] && [ ! -e "$S" ]; then echo
 if [ -d "$OLD_S" ] && [ ! -L "$OLD_S" ] || [ -f "$S/migrating-from-dots" ]; then   # (the log moves along with it)
   echo "$(date '+%F %T') moving dots' state to kigae's (kigae migrate; it waits for dots' lock, up to ${KIGAE_LOCK_WAIT:-60} s)" >> "$(loop_dir)/session.log"
 fi
-mig=$("$D" migrate 2>&1); mig_rc=$?
+mig=$(k migrate 2>&1); mig_rc=$?
 R=$(loop_dir)
 LOG=$R/session.log
 mkdir -p "$R"
 echo $$ > "$R/session.pid"   # kigae looks for the loop here (apps started outside Hyprland lack KIGAE_SESSION)
 log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
 [ "$mig_rc" -eq 0 ] && [ "$mig" = "kigae: nothing to migrate" ] || log "migrate (exit $mig_rc): $mig"
-profile() { "$D" status --name; }
-base() { "$D" status --base; }   # ~/.config/kigae/config's base=
+profile() { k status --name; }
+base() { k status --base; }   # ~/.config/kigae/config's base=
 
-"$D" apply-pending 2>>"$LOG" || log "pending switch: kigae exited $?"
+k apply-pending 2>>"$LOG" || log "pending switch: kigae exited $?"
 quick=0
 while :; do
   log "start $(profile)"
@@ -37,22 +40,22 @@ while :; do
   ran=$(( $(date +%s) - t0 ))
   log "hyprland exited ($rc) after ${ran}s"
   # A `kigae switch --now` killed half way (logout, crash) is undone before anything else; no-op otherwise.
-  "$D" repair --quiet >/dev/null 2>>"$LOG" || log "repair: kigae exited $?, now on $(profile)"
+  k repair --quiet >/dev/null 2>>"$LOG" || log "repair: kigae exited $?, now on $(profile)"
   if [ -f "$S/pending" ]; then
     quick=0
-    "$D" apply-pending 2>>"$LOG" || log "switch: kigae exited $?, now on $(profile)"
+    k apply-pending 2>>"$LOG" || log "switch: kigae exited $?, now on $(profile)"
     continue
   fi
   at=$(cat "$S/switched-at" 2>/dev/null || echo 0)   # cleared by `kigae confirm` once the new profile is up
   if [ "$(profile)" != "$(base)" ] && { [ "$rc" -ne 0 ] || [ "$ran" -lt "${KIGAE_QUICK:-5}" ]; } \
      && [ $(( $(date +%s) - at )) -lt "${KIGAE_CRASH_WINDOW:-20}" ]; then
-    "$D" fallback 2>>"$LOG"
+    k fallback 2>>"$LOG" || log "fallback: kigae exited $?, now on $(profile)"
     continue
   fi
   if [ "$ran" -lt "${KIGAE_QUICK:-5}" ]; then
     quick=$(( quick + 1 ))
     if [ "$quick" -ge 3 ]; then log "Hyprland died at once 3 times, giving up"; exit 1; fi
-    [ "$(profile)" != "$(base)" ] && "$D" fallback 2>>"$LOG"
+    [ "$(profile)" != "$(base)" ] && { k fallback 2>>"$LOG" || log "fallback: kigae exited $?"; }
     continue
   fi
   break

@@ -21,5 +21,9 @@ fake '';                        run; check '[ "$(cat "$T/started")" = ran ]' "no
 fake 'exit 7';                  run; check '[ "$(cat "$T/started")" = ran ]' "loop failed at once: plain Hyprland"
 check 'grep -q "failed at once (7)" "$T/home/.local/state/kigae/session.log"' "the fallback is logged"
 fake 'sleep 1.2; exit 7';       run; rc=$?; check '[ $rc -eq 7 ] && [ ! -e "$T/started" ]' "loop ran a while, then failed: its status, no restart"
+# installed elsewhere (no ~/.local/bin/kigae-session): the hook finds kigae-session on PATH
+fake ''; printf '#!/bin/sh\necho loop >> "%s/started"\n' "$T" > "$T/bin/kigae-session"; chmod +x "$T/bin/kigae-session"
+run; check '[ "$(cat "$T/started")" = loop ]' "no ~/.local/bin loop: kigae-session from PATH runs, no plain Hyprland"
+rm -f "$T/bin/kigae-session"
 check '[ "$(grep -c "^Exec=kigae-session$" "$K/share/kigae/session/kigae-hyprland.desktop")" = 1 ]' "session entry runs kigae-session"
 echo "session: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

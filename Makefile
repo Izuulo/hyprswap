@@ -13,6 +13,7 @@ install:  ## copy into $(PREFIX)
 	install -Dm644 -t $(PREFIX)/lib/kigae lib/kigae/*.sh
 	install -Dm644 share/kigae/switcher/shell.qml $(PREFIX)/share/kigae/switcher/shell.qml
 	install -Dm755 share/kigae/session/user-session.sh $(PREFIX)/share/kigae/session/user-session.sh
+	sed -i 's|^S=.*|S=$(PREFIX)/bin/kigae-session|' $(PREFIX)/share/kigae/session/user-session.sh
 	install -Dm644 share/kigae/session/kigae-hyprland.desktop $(PREFIX)/share/kigae/session/kigae-hyprland.desktop
 
 test:  ## every suite, each in its own sandbox
