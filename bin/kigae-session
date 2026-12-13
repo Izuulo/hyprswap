@@ -8,13 +8,18 @@
 #   otherwise (you logged out)                     -> done.
 export KIGAE_SESSION=1
 D=$(dirname "$(readlink -f "$0")")/kigae
-S=${XDG_STATE_HOME:-$HOME/.local/state}/kigae
-OLD_S=${XDG_STATE_HOME:-$HOME/.local/state}/yomichi/dots
+ST=${XDG_STATE_HOME:-$HOME/.local/state}
+S=$ST/kigae
+OLD_S=$ST/yomichi/dots   # dots' state before kigae
 # dots' state moves to $S before the loop writes anything there (kigae refuses to move it onto an existing folder).
 # When it can't move (kigae says why, in the log), the loop's own files go next to it, so it still can later; every
 # kigae command then stops with that reason, and Hyprland still starts as it is.
+loop_dir() { if [ -d "$OLD_S" ] && [ ! -L "$OLD_S" ] && [ ! -e "$S" ]; then echo "$OLD_S"; else echo "$S"; fi; }
+if [ -d "$OLD_S" ] && [ ! -L "$OLD_S" ] || [ -f "$S/migrating-from-dots" ]; then   # (the log moves along with it)
+  echo "$(date '+%F %T') moving dots' state to kigae's (kigae migrate; it waits for dots' lock, up to ${KIGAE_LOCK_WAIT:-60} s)" >> "$(loop_dir)/session.log"
+fi
 mig=$("$D" migrate 2>&1); mig_rc=$?
-R=$S; [ -d "$OLD_S" ] && [ ! -L "$OLD_S" ] && [ ! -e "$S" ] && R=$OLD_S
+R=$(loop_dir)
 LOG=$R/session.log
 mkdir -p "$R"
 echo $$ > "$R/session.pid"   # kigae looks for the loop here (apps started outside Hyprland lack KIGAE_SESSION)
