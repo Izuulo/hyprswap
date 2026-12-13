@@ -25,24 +25,33 @@ optional: it draws the "Switching to ..." overlay (without it, a switch is silen
 ```sh
 git clone https://github.com/Izuulo/kigae
 cd kigae
-make link                      # symlinks kigae and kigae-session into ~/.local/bin; enables the pre-commit hook
+make link                      # symlinks kigae and kigae-session into ~/.local/bin
 # or: make install PREFIX=/usr/local   # copies bin/ and share/ into $PREFIX
 ```
 
-Make sure `~/.local/bin` (or `$PREFIX/bin`) is on your `PATH`. Then, once, record your own setup:
+`make link` is for working on kigae: it also turns on the repo's pre-commit hook (`git config core.hooksPath
+.githooks`), which refuses personal details and runs gitleaks, so contributors need gitleaks installed. Plain users
+can use `make install`.
+
+Make sure `~/.local/bin` (or `$PREFIX/bin`) is on your `PATH`. Then add your desktops' profiles and, once, record
+your own setup:
 
 ```sh
+kigae add <repo>         # one per desktop, see Profiles below
 kigae init               # writes ~/.config/kigae/config, takes a manifest and a backup of your current setup
 ```
 
-`kigae init --base <name>` names your own setup (default `home`, shown as "Your setup").
+Run `kigae init` after `kigae add`: the manifest and the backup cover the paths the installed profiles can take
+over, so a profile added later is not in them. (A profile's own paths are also backed up before its first switch.)
+Re-run `kigae init` on your own setup after adding profiles to refresh both. `kigae init --base <name>` names your
+own setup (default `home`, shown as "Your setup").
 
 ## Login: the session loop
 
 `kigae switch` restarts Hyprland without logging out, and that needs something that runs Hyprland in a loop:
 `kigae-session`. Your login screen starts it instead of `start-hyprland`. It repairs an interrupted switch before
-every start, applies a pending switch when Hyprland exits, goes back to your own setup if Hyprland dies right after a
-switch, and gives up (back to the login screen) after three instant exits in a row.
+every start, applies a pending switch when Hyprland exits, goes back to your own setup if Hyprland exits non-zero, or within 5 s of starting
+(`KIGAE_QUICK`), within 20 s (`KIGAE_CRASH_WINDOW`) of a switch that `kigae confirm` hasn't yet confirmed, and gives up (back to the login screen) after three instant exits in a row.
 
 - **greetd:** copy `share/kigae/session/user-session.sh` somewhere the greeter can run it and use that path as the
   session command. It runs `~/.local/bin/kigae-session`, and plain `start-hyprland` when that is missing or fails
@@ -66,11 +75,14 @@ desktop's repo (or `kigae/<name>.profile` when one repo holds several desktops).
 
 ```sh
 kigae add <file|folder> [--as <name>]   # check the profile, then link it in. A folder: its kigae.profile, or the
-                                        # only kigae/*.profile. The name is the root's folder unless --as is given.
+                                        # only kigae/*.profile.
 kigae remove <name>                     # drop the link (the profile's file stays); refused while it is active
 kigae list [--names]                    # profiles with their roots, * = current (--names: just the names)
 kigae which <name>                      # the profile's file and its root, tab-separated
 ```
+
+**Name.** The profile's name is, unless `--as <name>` says otherwise: the name of the root's folder for a
+`kigae.profile`, `<n>` for a file called `<n>.profile`, and the file name for any other file.
 
 **Root.** The folder a profile's sources must stay inside: the git toplevel of the profile file (after following the
 link), or the file's folder when it isn't in a git repo. `root=<path>` (relative to the file, or `~/...`) overrides
@@ -91,10 +103,12 @@ the line, so a typo can't pass silently.
 | `install` | a script, relative to the root, that fetches what the desktop needs; `kigae install <name> [args]` runs it from the root |
 | `root` | override of the root, see above |
 
-`examples/minimal/kigae.profile`, with every key explained:
+`examples/minimal/kigae.profile`, with every key explained (`root=.` is there because the example sits inside
+kigae's own checkout; drop it when the file is at the top of its own repo):
 
 ```
 name=Minimal example
+root=.
 requires=Hyprland
 ready=^waybar$
 .config/waybar   waybar
@@ -197,12 +211,11 @@ tests/kigae-safe.sh --nested     # also starts each profile's whole Hyprland as 
 
 ## Migrating from dots
 
-kigae is the successor of `dots`, which kept its state in a `dots` folder inside `yomichi`'s state folder (under
-`$XDG_STATE_HOME`, default `~/.local/state`) and its config in `~/.config/dots/config`. `kigae migrate` moves the
-state to `~/.local/state/kigae` (leaving a link at the old place) and copies the config to
-`~/.config/kigae/config`, once. Every kigae command, and the session loop, does this first and stops if it can't.
-It refuses while a switch is unfinished or a profile is active (run `dots repair`, or switch back to your setup
-first), and rewrites the stash paths inside the records it moves.
+kigae replaces `dots`, an earlier tool of the same kind. `kigae migrate` moves dots' old state folder
+(`~/.local/state/yomichi/dots`) to `~/.local/state/kigae` (leaving a link at the old path) and copies
+`~/.config/dots/config` to `~/.config/kigae/config`, once. Every kigae command, and the session loop, does this first
+and stops if it can't. It refuses while a switch is unfinished or a profile is active (run `dots repair`, or
+switch back to your setup first), and rewrites the stash paths inside the records it moves.
 
 ## License
 

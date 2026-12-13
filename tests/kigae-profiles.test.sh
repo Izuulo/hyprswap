@@ -157,6 +157,13 @@ check '[ -z "$(ls -A "$HOME/.config/kigae/profiles" | grep -v "^inner$")" ]' "a 
 fresh; kigae add "$T/desk" >/dev/null 2>&1
 out=$(kigae list); check 'grep -q "desk .*Desk .*$T/desk" <<<"$out"' "list shows each profile's root"
 
+# the example profile in this checkout is addable in place and passes its checks (the checkout is read-only here, which
+# is fine: add only links it into the home)
+fresh; out=$(kigae add "$K/examples/minimal" --as minimal 2>&1); rc=$?
+check '[ $rc -eq 0 ] && [ "$(readlink "$HOME/.config/kigae/profiles/minimal")" = "$K/examples/minimal/kigae.profile" ]' "kigae add examples/minimal works in place: $out"
+check '[ "$(kigae which minimal | cut -f2)" = "$K/examples/minimal" ]' "the example's root is its own folder (root=.), not the checkout"
+check 'kigae check minimal >/dev/null 2>&1' "kigae check passes for the example profile"
+
 # --- secrets gate: off unless the config names an owner ---
 fresh; link_profile
 check 'KIGAE_NO_CHECKS= KIGAE_SECRETS_OWNER=gnome-keyring-d kigae switch desk --now >/dev/null 2>&1' "no secrets= line: gnome-keyring doesn't block a switch"

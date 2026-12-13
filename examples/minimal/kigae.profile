@@ -2,6 +2,9 @@
 # Put this file at the top of your desktop's repo and run: kigae add <repo>
 # Sources are relative to the repo (the profile's root), or start with $KIGAE_HOME/ for files fetched elsewhere.
 name=Minimal example
+# the folder the sources below are relative to: this file's own folder. Drop this line when the file sits at the
+# top of its own repo (the default root is the repo's top folder).
+root=.
 # commands that must exist before a switch (kigae check tells you which are missing)
 requires=Hyprland
 # the layer namespace that shows the desktop is up (a regex); the overlay waits for it, then confirms the switch
