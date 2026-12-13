@@ -7,7 +7,7 @@
 #   it exits within $DOTS_QUICK s, 3 times in a row -> give up (back to the login screen), never loop forever.
 #   otherwise (you logged out)                     -> done.
 export YOMICHI_SESSION=1
-D=$(dirname "$(readlink -f "$0")")/dots
+D=$(dirname "$(readlink -f "$0")")/kigae
 S=${XDG_STATE_HOME:-$HOME/.local/state}/yomichi/dots
 LOG=$S/session.log
 mkdir -p "$S"

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Safety tests for bin/dots: what a switch does to the files under $HOME, checked by comparing full snapshots
+# Safety tests for bin/kigae: what a switch does to the files under $HOME, checked by comparing full snapshots
 # (every path's type, mode, symlink target and content hash), never by exit codes alone.
 # Runs inside tests/lib/sandbox.sh: real home hidden and read-only, no desktop reachable, own PID namespace.
-#   tests/dots-safety.test.sh            everything
-#   tests/dots-safety.test.sh -v         also print each passing check
+#   tests/kigae-safety.test.sh            everything
+#   tests/kigae-safety.test.sh -v         also print each passing check
 set -uo pipefail
 . "$(dirname "$0")/lib/sandbox.sh"
 Y=$SANDBOX_REPO
@@ -19,7 +19,7 @@ export HOME=$T/home DOTS_PROFILES=$T/profiles DOTS_HOME=$T/src
 export DOTS_NO_SPLASH=1 DOTS_NO_EXIT=1 DOTS_NO_NOTIFY=1 DOTS_NO_CHECKS=1 DOTS_SECRETS_OWNER=ksecretd
 export DOTS_YES=1   # never ask, even when the tests are run from a terminal (the prompt has its own tests)
 S=$HOME/.local/state/yomichi/dots
-dots() { "$Y/bin/dots" "$@"; }
+dots() { "$Y/bin/kigae" "$@"; }
 
 # snap <dir>: one line per path: path, type, mode, link target, content hash. dots' own state is left out.
 snap() {
@@ -199,7 +199,7 @@ check '[ -z "$(ls -A "$T/sbx")" ]' "dots sandbox refuses a bad profile name"
 echo '../../profiles/alpha' > "$S/pending"
 dots apply-pending >/dev/null 2>&1; rc=$?
 check '[ $rc -ne 0 ] && same_home && [ ! -e "$S/pending" ]' "a bad name in the pending file is refused and dropped"
-check '! HOME=/ "$Y/bin/dots" switch alpha --now >/dev/null 2>&1' "refused: HOME=/"
+check '! HOME=/ "$Y/bin/kigae" switch alpha --now >/dev/null 2>&1' "refused: HOME=/"
 
 # A lost record must not turn alpha's links into "originals" that a later switch back would restore.
 fresh
@@ -248,7 +248,7 @@ faults() {  # faults <kind> <setup cmd> <switch args> <expectation after the run
   local kind=$1 setup=$2 args=$3 expect=$4 n rc tried=0
   for n in $(seq 1 120); do
     fresh; eval "$setup" >/dev/null 2>&1
-    (DOTS_FAULT=$kind@$n "$Y/bin/dots" $args >/dev/null 2>&1; exit $?) 2>/dev/null; rc=$?
+    (DOTS_FAULT=$kind@$n "$Y/bin/kigae" $args >/dev/null 2>&1; exit $?) 2>/dev/null; rc=$?
     [ "$rc" -eq 0 ] && break                      # past the last step: the run finished
     tried=$n
     if ! eval "$expect"; then bad "$kind@$n during '$args' (after: $setup): $expect"; return; fi
@@ -273,8 +273,8 @@ readlink "$HOME/.config/hypr" >> "$T/hypr-seen"; exit 0
 EOF
 chmod +x "$T/fakebin/start-hyprland"
 fresh; mkdir -p "$S"; echo alpha > "$S/pending"
-(DOTS_FAULT=kill@5 "$Y/bin/dots" apply-pending >/dev/null 2>&1; exit $?) 2>/dev/null
-T=$T PATH="$T/fakebin:$PATH" DOTS_QUICK=0 "$Y/bin/yomichi-session" >/dev/null 2>&1
+(DOTS_FAULT=kill@5 "$Y/bin/kigae" apply-pending >/dev/null 2>&1; exit $?) 2>/dev/null
+T=$T PATH="$T/fakebin:$PATH" DOTS_QUICK=0 "$Y/bin/kigae-session" >/dev/null 2>&1
 check '[ "$(head -1 "$T/hypr-seen" 2>/dev/null)" = "$T/repo/config/hypr" ] && back_to_base' "a switch killed half way is undone before the next Hyprland starts"
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -307,7 +307,7 @@ check '[ -d "$st/.config/fish/empty" ] && [ -f "$st/.config/fish/config.fish" ]'
 
 # stop= patterns never end dots itself (a pattern matching its own command line used to kill the switch half way)
 fresh
-printf '%s\n' 'stop=bin/dots switch' '.config/foot $DOTS_HOME/alpha/foot' > "$T/profiles/selfstop"
+printf '%s\n' 'stop=bin/kigae switch''.config/foot $DOTS_HOME/alpha/foot' > "$T/profiles/selfstop"
 dots switch selfstop --now >/dev/null 2>&1
 dots switch yomichi --now >/dev/null 2>&1; rc=$?
 check '[ $rc -eq 0 ] && back_to_base' "a stop= pattern matching dots' own command line doesn't kill the switch"
@@ -345,9 +345,9 @@ plan_is_run "beta -> alpha"                    "dots switch beta --now"         
 plan_is_run "alpha -> base with a path changed meanwhile" \
   'dots switch alpha --now; rm "$HOME/.config/fish"; mkdir "$HOME/.config/fish"; echo x > "$HOME/.config/newparent/deep/y"' yomichi
 plan_is_run "an unfinished (killed) switch, then beta" \
-  '(DOTS_FAULT=kill@6 "$Y/bin/dots" switch alpha --now; exit 0) 2>/dev/null' beta
+  '(DOTS_FAULT=kill@6 "$Y/bin/kigae" switch alpha --now; exit 0) 2>/dev/null' beta
 plan_is_run "a killed switch back, then alpha" \
-  'dots switch alpha --now; (DOTS_FAULT=kill@4 "$Y/bin/dots" switch yomichi --now; exit 0) 2>/dev/null' alpha
+  'dots switch alpha --now; (DOTS_FAULT=kill@4 "$Y/bin/kigae" switch yomichi --now; exit 0) 2>/dev/null' alpha
 fresh
 check '[ "$(dots plan alpha --raw | grep -c "^mkdir")" = 2 ] && dots plan alpha --raw | tail -2 | grep -q "^link	.config/hypr	"' "the plan creates both new folders and links ~/.config/hypr last"
 
@@ -383,11 +383,11 @@ check '[ "$before" = "$(snapall)" ]' "dots plan changes nothing"
 section "13. the confirm prompt"
 if command -v script >/dev/null && script -qec true /dev/null </dev/null >/dev/null 2>&1; then
   fresh
-  printf 'n\n' | DOTS_YES= script -qec "'$Y/bin/dots' switch alpha --now" /dev/null >"$T/tty" 2>&1
+  printf 'n\n' | DOTS_YES= script -qec "'$Y/bin/kigae' switch alpha --now" /dev/null >"$T/tty" 2>&1
   check 'same_home && grep -q "Switch? \[y/N\]" "$T/tty" && grep -q "will link" "$T/tty"' "from a terminal: shows the plan, asks, and 'n' changes nothing"
-  printf 'y\n' | DOTS_YES= script -qec "'$Y/bin/dots' switch alpha --now" /dev/null >/dev/null 2>&1
+  printf 'y\n' | DOTS_YES= script -qec "'$Y/bin/kigae' switch alpha --now" /dev/null >/dev/null 2>&1
   check 'is_alpha' "from a terminal: 'y' switches"
-  printf '' | DOTS_YES= script -qec "'$Y/bin/dots' switch yomichi --now --yes" /dev/null >"$T/tty" 2>&1
+  printf '' | DOTS_YES= script -qec "'$Y/bin/kigae' switch yomichi --now --yes" /dev/null >"$T/tty" 2>&1
   check 'back_to_base && ! grep -q "Switch?" "$T/tty"' "--yes skips the question"
 else
   bad "no pseudo-terminal in the sandbox (script); the prompt wasn't tested"
@@ -457,7 +457,7 @@ dots switch home --now >/dev/null 2>&1; rc=$?
 check '[ $rc -eq 0 ] && same_home && stash_empty && state_clean && [ "$(dots status --name)" = home ]' "alpha -> home restores exactly"
 dots switch beta --now >/dev/null 2>&1; dots fallback >/dev/null 2>&1
 check 'same_home && [ "$(dots status --name)" = home ]' "fallback lands on home"
-(DOTS_FAULT=kill@5 "$Y/bin/dots" switch alpha --now >/dev/null 2>&1; exit 0) 2>/dev/null
+(DOTS_FAULT=kill@5 "$Y/bin/kigae" switch alpha --now >/dev/null 2>&1; exit 0) 2>/dev/null
 dots repair >/dev/null 2>&1
 check 'same_home && state_clean && [ "$(dots status --name)" = home ]' "a killed switch is repaired back to home"
 check 'dots verify >/dev/null 2>&1' "verify on home: no differences after all that"

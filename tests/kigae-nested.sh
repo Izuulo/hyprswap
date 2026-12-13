@@ -2,7 +2,7 @@
 # Nested test tier for `dots` profiles (step 3 of "How to test safely" in the 2026-12-08 switch report):
 # start the profile's whole Hyprland as a window inside the running session and check that its shell comes up and
 # its monitor rules apply, without switching, logging out or touching the running desktop.
-#   tests/dots-nested.sh <profile> [--timeout S] [--keep] [--shot] [--exec CMD]
+#   tests/kigae-nested.sh <profile> [--timeout S] [--keep] [--shot] [--exec CMD]
 #     --timeout S  how long to wait for the profile's ready= layer (default 45)
 #     --keep       leave the sandbox folder (logs, execs.log, screenshots) instead of deleting it
 #     --shot       save a screenshot of each fake monitor to the sandbox (implies --keep)
@@ -29,7 +29,7 @@ if [ "${1:-}" = --inner ]; then   # run by the outer Hyprland's exec_cmd: become
     dbus-run-session -- Hyprland -c "$SB/nested.lua" > "$SB/hyprland.log" 2>&1
 fi
 
-p=${1:?usage: tests/dots-nested.sh <profile> [--timeout S] [--keep] [--shot]}; shift
+p=${1:?usage: tests/kigae-nested.sh <profile> [--timeout S] [--keep] [--shot]}; shift
 T=45; keep=""; shot=""; then=""
 while [ $# -gt 0 ]; do
   case $1 in
@@ -56,8 +56,8 @@ bad() { echo "  FAIL  $*"; fail=$((fail + 1)); }
 
 # The home: the base as it is live (its links, copied as links: the base owns no paths in dots, it is whatever its
 # own installer linked), then the profile's links over it, as a real switch would leave them.
-base=$("$Y/bin/dots" status --base) || { echo "dots status failed" >&2; exit 1; }
-[ "$("$Y/bin/dots" status --name)" = "$base" ] || { echo "the live desktop isn't on the base ($base); switch back first" >&2; exit 2; }
+base=$("$Y/bin/kigae" status --base) || { echo "dots status failed" >&2; exit 1; }
+[ "$("$Y/bin/kigae" status --name)" = "$base" ] || { echo "the live desktop isn't on the base ($base); switch back first" >&2; exit 2; }
 mkdir -p "$SB/home/.config" "$SB/home/.local/bin"
 for d in "$HOME/.config" "$HOME/.config/quickshell" "$HOME/.config/caelestia" "$HOME/.local/bin"; do
   [ -d "$d" ] || continue
@@ -68,7 +68,7 @@ done
 [ -f "$HOME/.config/dots/config" ] && mkdir -p "$SB/home/.config/dots" && cp "$HOME/.config/dots/config" "$SB/home/.config/dots/"
 if [ "$p" != "$base" ]; then
   mkdir -p "$SB/prof"
-  "$Y/bin/dots" sandbox "$p" "$SB/prof" || { echo "dots sandbox failed" >&2; exit 1; }
+  "$Y/bin/kigae" sandbox "$p" "$SB/prof" || { echo "dots sandbox failed" >&2; exit 1; }
   (cd "$SB/prof" && find . -type l) | while read -r l; do
     l=${l#./}; mkdir -p "$(dirname "$SB/home/$l")"; ln -sfn "$(readlink "$SB/prof/$l")" "$SB/home/$l"
   done
@@ -79,7 +79,7 @@ for c in pkill killall systemctl notify-send; do   # never reach real processes 
   chmod +x "$SB/stub/$c"
 done
 cat > "$SB/nested.lua" <<'EOF'
--- tests/dots-nested.sh: load the profile's real config, skipping startup commands that reach outside the sandbox.
+-- tests/kigae-nested.sh: load the profile's real config, skipping startup commands that reach outside the sandbox.
 local home = os.getenv("HOME")
 package.path = home .. "/.config/hypr/?.lua;" .. home .. "/.config/hypr/?/init.lua;" .. package.path
 local deny = { "gnome%-keyring", "polkit", "pam_kwallet", "kwallet", "ksecretd", "hypridle", "hyprlock", "lock%.sh",
@@ -110,7 +110,7 @@ dofile(home .. "/.config/hypr/hyprland.lua")
 EOF
 
 echo "nested $p (sandbox $SB)"
-cmd="$Y/tests/dots-nested.sh --inner $SB"
+cmd="$Y/tests/kigae-nested.sh --inner $SB"
 hyprctl dispatch "hl.dsp.exec_cmd(\"$cmd\", { workspace = \"5 silent\", no_focus = true })" >/dev/null
 
 # Talk to the nested instance from here on

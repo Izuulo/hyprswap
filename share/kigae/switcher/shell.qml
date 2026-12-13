@@ -1,4 +1,4 @@
-// "Switching to …" overlay for `dots switch` (bin/dots). Run by dots, not by hand:
+// "Switching to …" overlay for `dots switch` (bin/kigae). Run by dots, not by hand:
 //   DOTS_MODE=out  fades in over every screen and stays until Hyprland exits
 //   DOTS_MODE=in   starts covered, waits until a layer whose namespace matches DOTS_READY exists
 //                  (the new shell's bar), then runs `dots confirm`, fades out and quits. This is the switch's
@@ -6,9 +6,9 @@
 //                  DOTS_BASE, it says so and goes back to the base profile after 10 s (Esc stays)
 // DOTS_TITLE = the profile's display name. Looks: the windows fly off (dots fly_away), the live
 // wallpaper shows under kitty's tint, "Switching to <name>" bottom left in Spotlight's font.
-// Preview: DOTS_MODE=out DOTS_TITLE=Test DOTS_PREVIEW_MS=3000 qs -p shell/switcher/shell.qml
+// Preview: DOTS_MODE=out DOTS_TITLE=Test DOTS_PREVIEW_MS=3000 qs -p share/kigae/switcher/shell.qml
 //   failure screen: DOTS_MODE=in DOTS_TITLE=Test DOTS_PROFILE=test DOTS_READY=nomatch DOTS_READY_TIMEOUT=1000
-//                   DOTS_PREVIEW_MS=8000 qs -p shell/switcher/shell.qml   (a preview never switches)
+//                   DOTS_PREVIEW_MS=8000 qs -p share/kigae/switcher/shell.qml   (a preview never switches)
 import QtQuick
 import Quickshell
 import Quickshell.Io

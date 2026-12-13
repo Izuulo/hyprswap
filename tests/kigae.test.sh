@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests for bin/dots and bin/yomichi-session against a throwaway $HOME, in a sandbox. Run: tests/dots.test.sh
-# The filesystem safety of a switch (backups, rollback, interruptions, bad paths) is in tests/dots-safety.test.sh.
+# Tests for bin/kigae and bin/kigae-session against a throwaway $HOME, in a sandbox. Run: tests/kigae.test.sh
+# The filesystem safety of a switch (backups, rollback, interruptions, bad paths) is in tests/kigae-safety.test.sh.
 set -uo pipefail
 . "$(dirname "$0")/lib/sandbox.sh"   # real home hidden and read-only, no desktop reachable
 Y=$SANDBOX_REPO
@@ -47,7 +47,7 @@ check=echo "shell won't load"; exit 1
 EOF
   printf '%s\n' "stop=dots-test-app-$$" '.config/foot   $DOTS_HOME/foot' > "$T/profiles/apps"
 }
-dots() { "$Y/bin/dots" "$@"; }
+dots() { "$Y/bin/kigae" "$@"; }
 S() { echo "$XDG_STATE_HOME/yomichi/dots"; }
 
 # --- apply and restore ---
@@ -165,8 +165,8 @@ cat > "$T/bin/start-hyprland" <<'EOF'
 n=$(( $(cat "$T/runs" 2>/dev/null || echo 0) + 1 )); echo $n > "$T/runs"
 echo "$(readlink "$HOME/.config/hypr")" >> "$T/hypr-seen"
 case $(sed -n "${n}p" "$T/script") in
-  switch-other)   "$Y/bin/dots" switch other ;;
-  switch-yomichi) "$Y/bin/dots" switch yomichi ;;
+  switch-other)   "$Y/bin/kigae" switch other ;;
+  switch-yomichi) "$Y/bin/kigae" switch yomichi ;;
   crash)          exit 1 ;;
   logout)         exit 0 ;;
   quit)           exit 0 ;;
@@ -176,7 +176,7 @@ EOF
 chmod +x "$T/bin/start-hyprland"
 export T Y PATH="$T/bin:$PATH" DOTS_CRASH_WINDOW=30 DOTS_QUICK=0   # fake runs take no time; quick-exit tests set it
 printf '%s\n' switch-other switch-yomichi logout > "$T/script"
-"$Y/bin/yomichi-session" >/dev/null 2>&1
+"$Y/bin/kigae-session" >/dev/null 2>&1
 check '[ "$(cat "$T/runs")" = 3 ]' "loop ran Hyprland three times"
 check '[ "$(sed -n 2p "$T/hypr-seen")" = "$T/src/hypr" ]' "second run saw the other profile"
 check '[ "$(sed -n 3p "$T/hypr-seen")" = "$T/repo/hypr" ]' "third run back on yomichi"
@@ -184,26 +184,26 @@ check '[ "$(dots status --name)" = yomichi ]' "ended on yomichi"
 
 setup
 printf '%s\n' switch-other crash logout > "$T/script"
-"$Y/bin/yomichi-session" >/dev/null 2>&1
+"$Y/bin/kigae-session" >/dev/null 2>&1
 check '[ "$(cat "$T/runs")" = 3 ]' "crash after switch restarted Hyprland"
 check '[ "$(sed -n 3p "$T/hypr-seen")" = "$T/repo/hypr" ]' "crash fell back to yomichi"
 check '[ "$(dots status --name)" = yomichi ]' "fallback recorded"
 
 setup
 printf '%s\n' logout > "$T/script"
-"$Y/bin/yomichi-session" >/dev/null 2>&1
+"$Y/bin/kigae-session" >/dev/null 2>&1
 check '[ "$(cat "$T/runs")" = 1 ]' "plain logout ends the loop"
 
 # a clean exit right after a switch (the new profile's Hyprland quit at once) also goes back
 setup
 printf '%s\n' switch-other quit > "$T/script"
-DOTS_QUICK=5 "$Y/bin/yomichi-session" >/dev/null 2>&1
+DOTS_QUICK=5 "$Y/bin/kigae-session" >/dev/null 2>&1
 check '[ "$(sed -n 3p "$T/hypr-seen")" = "$T/repo/hypr" ] && [ "$(dots status --name)" = yomichi ]' "quick clean exit after switch falls back"
 
 # Hyprland dying at once over and over ends the loop instead of spinning
 setup
 printf '%s\n' quit quit quit quit quit > "$T/script"
-DOTS_QUICK=5 "$Y/bin/yomichi-session" >/dev/null 2>&1; rc=$?
+DOTS_QUICK=5 "$Y/bin/kigae-session" >/dev/null 2>&1; rc=$?
 check '[ "$(cat "$T/runs")" = 3 ] && [ $rc -ne 0 ]' "three quick exits give up with an error"
 
 # the real profiles: tsukiyo is the pathless base, yomichi's paths and sources are valid (sources in this repo)

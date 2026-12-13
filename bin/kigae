@@ -172,7 +172,7 @@ move_problem() {  # move_problem <abs>: says why what is at <abs> couldn't be mo
   return 0
 }
 
-sandbox() {  # sandbox <profile> <dir>: a throwaway $HOME holding the profile's links (preflight, tests/dots-nested.sh)
+sandbox() {  # sandbox <profile> <dir>: a throwaway $HOME holding the profile's links (preflight, tests/kigae-nested.sh)
   local dest src
   validate "$1"
   while IFS=$'\t' read -r dest src; do mkdir -p "$(dirname "$2/$dest")"; ln -s "$src" "$2/$dest"; done < <(entries "$(pfile "$1")")
@@ -676,7 +676,7 @@ apply() {  # apply <profile> [checked]: from the current profile to <profile>, v
 # --- your setup: manifests and backups --------------------------------------------------------------------------
 # A manifest lists every path the installed profiles can take over, plus the folders on the way to them, one line
 # per path (and per file inside a real folder): path, type, mode, link target, sha256, as snap() in
-# tests/dots-safety.test.sh. A backup is a tar (xattrs kept, links stored as links) of some of those paths.
+# tests/kigae-safety.test.sh. A backup is a tar (xattrs kept, links stored as links) of some of those paths.
 all_dests() {  # every path any installed profile can take over (only valid ones)
   local f p dest src
   for f in "$PROFILES"/*; do
@@ -908,8 +908,8 @@ splash() {  # splash in|out [profile]
   command -v qs >/dev/null || return 0
   [ "$mode" = out ] && fly_away
   DOTS_MODE=$mode DOTS_TITLE=$(title "$p") DOTS_READY=$(key "$f" ready) DOTS_PROFILE=$p DOTS_BASE=$BASE \
-    DOTS_BASE_TITLE=$(title "$BASE") DOTS_BIN=$Y/bin/dots DOTS_YES=1 \
-    setsid -f qs -p "$Y/shell/switcher/shell.qml" >/dev/null 2>&1 9>&- &
+    DOTS_BASE_TITLE=$(title "$BASE") DOTS_BIN=$Y/bin/kigae DOTS_YES=1 \
+    setsid -f qs -p "$Y/share/kigae/switcher/shell.qml" >/dev/null 2>&1 9>&- &
 }
 
 in_loop() {  # is a yomichi-session loop running for this login?
