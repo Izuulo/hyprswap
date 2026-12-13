@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# This repo is public. Refuse commits that add private files, personal details or secrets.
+# (enable once per clone: git config core.hooksPath .githooks)
+set -uo pipefail
+
+# 1. Private notes live in the gitignored docs/private/; agent files never get committed. Public design docs
+#    (docs/specs/, docs/plans/) are fine.
+private=$(git diff --cached --name-only --diff-filter=ACR |
+  grep -E '(^|/)(CLAUDE|AGENTS)(\.local)?\.md$|^docs/private/|(^|/)\.claude/|prd\.md$' || true)
+if [ -n "$private" ]; then
+  printf 'pre-commit: these are private (docs/private/ or agent files), not for this public repo:\n%s\n' "$private" >&2
+  exit 1
+fi
+
+# 2. Personal details in added lines: this machine's home path and user name, the git email, private-network IPs.
+#    Use $HOME or ~ instead of /home/<user>. Tests may use example IPs.
+added=$(git diff --cached -U0 --diff-filter=ACMR -- . ':(exclude)*/tests/*' ':(exclude)tests/*' | grep -E '^\+[^+]' || true)
+email=$(git config user.email || true)
+hits=$(printf '%s\n' "$added" | grep -nF -e "$HOME" -e "$(id -un)" ${email:+-e "$email"} || true)
+ips=$(printf '%s\n' "$added" |
+  grep -nE '(^|[^0-9.])(192\.168|10\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.[0-9]{1,3}\.[0-9]{1,3}([^0-9.]|$)' || true)
+if [ -n "$hits$ips" ]; then
+  printf 'pre-commit: personal details in the staged changes (home path, user name, email or LAN/Tailscale IP):\n%s\n%s\n' "$hits" "$ips" >&2
+  exit 1
+fi
+
+# 3. Secrets.
+g=$(command -v gitleaks || echo ~/.local/bin/gitleaks)
+[ -x "$g" ] || { echo "pre-commit: gitleaks not found; install it (sudo pacman -S gitleaks)" >&2; exit 1; }
+exec "$g" git --pre-commit --staged --redact --no-banner
