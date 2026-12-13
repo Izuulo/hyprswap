@@ -26,7 +26,7 @@ optional: it draws the "Switching to ..." overlay (without it, a switch is silen
 git clone https://github.com/Izuulo/kigae
 cd kigae
 make link                      # symlinks kigae and kigae-session into ~/.local/bin
-# or: make install PREFIX=/usr/local   # copies bin/ and share/ into $PREFIX
+# or: make install PREFIX=/usr/local   # copies bin/, lib/ and share/ into $PREFIX
 ```
 
 `make link` is for working on kigae: it also turns on the repo's pre-commit hook (`git config core.hooksPath

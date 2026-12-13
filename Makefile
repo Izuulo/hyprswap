@@ -10,6 +10,7 @@ link:  ## development: symlink the commands into ~/.local/bin and enable the pre
 install:  ## copy into $(PREFIX)
 	install -Dm755 bin/kigae $(PREFIX)/bin/kigae
 	install -Dm755 bin/kigae-session $(PREFIX)/bin/kigae-session
+	install -Dm644 -t $(PREFIX)/lib/kigae lib/kigae/*.sh
 	install -Dm644 share/kigae/switcher/shell.qml $(PREFIX)/share/kigae/switcher/shell.qml
 	install -Dm755 share/kigae/session/user-session.sh $(PREFIX)/share/kigae/session/user-session.sh
 	install -Dm644 share/kigae/session/kigae-hyprland.desktop $(PREFIX)/share/kigae/session/kigae-hyprland.desktop
