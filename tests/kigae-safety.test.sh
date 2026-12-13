@@ -16,7 +16,7 @@ check() { if eval "$1"; then ok "$2"; else bad "$2"; fi; }
 section() { [ -z "$VERBOSE" ] || printf '\n== %s\n' "$1"; }
 
 export HOME=$T/home KIGAE_PROFILES=$T/profiles KIGAE_HOME=$T/src
-export KIGAE_NO_SPLASH=1 KIGAE_NO_EXIT=1 KIGAE_NO_NOTIFY=1 KIGAE_NO_CHECKS=1 KIGAE_SECRETS_OWNER=ksecretd
+export KIGAE_NO_SPLASH=1 KIGAE_NO_EXIT=1 KIGAE_NO_NOTIFY=1 KIGAE_NO_CHECKS=1
 export KIGAE_YES=1   # never ask, even when the tests are run from a terminal (the prompt has its own tests)
 S=$HOME/.local/state/kigae
 kigae() { "$Y/bin/kigae" "$@"; }

@@ -46,7 +46,7 @@ check=true
 check=echo "shell won't load"; exit 1
 .config/hypr   $KIGAE_HOME/hypr
 EOF
-  mkdir -p "$HOME/.config/kigae" && printf 'base=yomichi\n' > "$HOME/.config/kigae/config"
+  mkdir -p "$HOME/.config/kigae" && printf 'base=yomichi\nsecrets=ksecretd\n' > "$HOME/.config/kigae/config"
   printf '%s\n' "stop=kigae-test-app-$$" '.config/foot   $KIGAE_HOME/foot' > "$T/profiles/apps"
 }
 kigae() { "$Y/bin/kigae" "$@"; }

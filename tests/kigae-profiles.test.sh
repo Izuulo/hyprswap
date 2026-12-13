@@ -118,7 +118,7 @@ kigae install desk >/dev/null 2>&1; check '[ $? -ne 0 ]' "an absolute install= r
 
 # check= runs from the root with KIGAE_ROOT set
 fresh; printf 'check=[ "$(pwd)" = "$KIGAE_ROOT" ] && [ -f kigae.profile ]\n.config/foot   config/foot\n' > "$T/desk/kigae.profile"; link_profile
-check 'KIGAE_NO_CHECKS= KIGAE_SECRETS_OWNER=ksecretd kigae check desk >/dev/null 2>&1' "check= runs from the root"
+check 'KIGAE_NO_CHECKS= kigae check desk >/dev/null 2>&1' "check= runs from the root"
 
 # --- add / remove / list ---
 fresh
@@ -156,6 +156,22 @@ check '[ -z "$(ls -A "$HOME/.config/kigae/profiles" | grep -v "^inner$")" ]' "a 
 # list: the table shows each profile's root
 fresh; kigae add "$T/desk" >/dev/null 2>&1
 out=$(kigae list); check 'grep -q "desk .*Desk .*$T/desk" <<<"$out"' "list shows each profile's root"
+
+# --- secrets gate: off unless the config names an owner ---
+fresh; link_profile
+check 'KIGAE_NO_CHECKS= KIGAE_SECRETS_OWNER=gnome-keyring-d kigae switch desk --now >/dev/null 2>&1' "no secrets= line: gnome-keyring doesn't block a switch"
+kigae switch home --now >/dev/null 2>&1
+check '[ "$(kigae secrets 2>&1)" = "saved-logins check: off (set secrets=<owner> in ~/.config/kigae/config to turn it on)" ]' "kigae secrets says the check is off"
+check '[ -z "$(KIGAE_SECRETS_OWNER=gnome-keyring-d kigae confirm 2>&1)" ]' "kigae confirm stays silent with the check off"
+printf 'base=home\nsecrets=ksecretd\n' > "$HOME/.config/kigae/config"
+KIGAE_NO_CHECKS= KIGAE_SECRETS_OWNER=gnome-keyring-d kigae switch desk --now >/dev/null 2>&1; check '[ $? -ne 0 ]' "secrets=ksecretd: gnome-keyring blocks a switch"
+check 'KIGAE_NO_CHECKS= KIGAE_SECRETS_OWNER=ksecretd kigae switch desk --now >/dev/null 2>&1' "secrets=ksecretd: ksecretd lets it through"
+kigae switch home --now >/dev/null 2>&1
+check '[ "$(KIGAE_SECRETS_OWNER=ksecretd kigae secrets 2>&1)" = "saved logins: ksecretd" ]' "kigae secrets names the owner it found"
+printf 'base=home\nsecrets=other-owner\n' > "$HOME/.config/kigae/config"
+check 'KIGAE_NO_CHECKS= KIGAE_SECRETS_OWNER=other-owner kigae switch desk --now >/dev/null 2>&1' "secrets=other-owner: that owner lets a switch through"
+kigae switch home --now >/dev/null 2>&1
+KIGAE_SECRETS_OWNER=x kigae secrets --fix >/dev/null 2>&1; check '[ $? -ne 0 ]' "secrets --fix only knows how to hand back to ksecretd"
 
 echo "profiles: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
