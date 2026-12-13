@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # tests/lib/overlay.sh: writes inside never reach the real files; the processes inside can't see the outside ones.
 set -uo pipefail
+unset "${!KIGAE_@}" XDG_STATE_HOME XDG_CONFIG_HOME XDG_DATA_HOME   # the caller's kigae/XDG settings must not steer these checks
 K=$(cd "$(dirname "$0")/.." && pwd)
 . "$K/tests/lib/overlay.sh"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
