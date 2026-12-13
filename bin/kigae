@@ -21,17 +21,22 @@
 #                                     (changes nothing on disk; the stash and the old record are kept)
 #   kigae confirm                     the new profile came up: stop treating the switch as tentative
 #   kigae secrets [--fix]             who serves saved logins (must be KWallet's ksecretd); --fix hands it back
-#   kigae install <profile> [args]    fetch what a profile needs (runs profiles/<name>.install [args];
+#   kigae install <profile> [args]    fetch what a profile needs (runs its install= script from its root, with [args];
 #                                     caelestia: --rebuild-qs rebuilds its private Quickshell)
+#   kigae which <profile>             the profile's file and its root, tab-separated ("/dev/null<tab>-" for a base
+#                                     with no file)
 #   kigae splash in|out [<profile>]   the overlay ("in" shows only right after a switch)
 #   kigae apply-pending               used by kigae-session between two Hyprland runs
 #
-# A profile is a file in ~/.config/kigae/profiles/: key=value lines (name, requires, ready, check, stop) and
-# "<path under $HOME>  <source>" lines. The base is your own setup: it owns no paths, switching to it undoes the
-# active profile, and recovery always lands on it. It is named in ~/.config/kigae/config (base=<name>); without one,
-# it is `home` ("Your setup").
-# Paths must be under ~/.config/ or ~/.local/share/, must not overlap each other, kigae's state or config, the repo or
-# $KIGAE_HOME, and are never written through a symlinked folder; sources must be inside the repo or $KIGAE_HOME.
+# A profile is a file in ~/.config/kigae/profiles/ (usually a link to kigae.profile in its desktop's repo): key=value
+# lines (name, requires, ready, check, stop, root, install; any other key is an error) and "<path under $HOME>
+# <source>" lines. Its root is the git toplevel of the (link-resolved) file, else the file's folder; root=<path>
+# (relative to the file, or ~/...) overrides it. A source is relative to the root or starts with $KIGAE_HOME/.
+# The base is your own setup: it owns no paths, switching to it undoes the active profile, and recovery always lands
+# on it. It is named in ~/.config/kigae/config (base=<name>); without one, it is `home` ("Your setup").
+# Paths must be under ~/.config/ or ~/.local/share/, must not overlap each other, kigae's state or config, kigae itself,
+# $KIGAE_HOME or any installed profile's root, and are never written through a symlinked folder; sources (after
+# following links) must be inside the profile's root or $KIGAE_HOME. check= lines and install= run from the root.
 #
 # How a switch stays undoable: `plan` alone decides the steps (create a folder, put an original aside, link, put
 # back) from what is on disk; activate/deactivate only carry out its lines, so `--dry-run` shows exactly what runs.
@@ -53,6 +58,8 @@ PROFILES=${KIGAE_PROFILES:-$CONFD/profiles}
 BASE=""
 DRIFT="" LOCKED="" FAULT_N=0 H="" DRY="" OUTCOME=""
 declare -A VIEW=()
+declare -A ROOTS=()                 # root_of's cache: profile file (resolved) -> its root
+ROOTS_ALL=() ROOTS_READY="" ROOTS_ERR=""   # every installed profile's root (load_roots fills them in the main shell)
 
 die()  { echo "kigae: $*" >&2; exit 1; }
 warn() { echo "kigae: $*" >&2; }
@@ -72,7 +79,7 @@ home_ok() {  # refuse to run where a mistake would land outside a normal user's 
 }
 
 # --- profiles ---------------------------------------------------------------------------------------------------
-pname_ok() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ && $1 != *..* && $1 != *.install ]]; }
+pname_ok() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ && $1 != *..* ]]; }
 key() { sed -n "s/^$2=//p" "$1" | tail -1; }                     # key <file> <key>
 pfile() {  # the profile's file; the base needs none (it owns no paths), so it may be /dev/null
   pname_ok "$1" || die "'$1' is not a profile name"
@@ -98,13 +105,63 @@ load_config() {  # BASE from ~/.config/kigae/config (base=<name>)
   BASE=$b
 }
 
-entries() {  # entries <file>: "<dest>\t<source>" with $HOME and $KIGAE_HOME expanded
-  local f=$1 dest src
+KEYS=" name requires ready check stop root install "
+root_find() {  # root_find <file>: work out the profile's root into ROOTS[<resolved file>] (in this shell: no output)
+  local f d r
+  f=$(readlink -f -- "$1") || f=$1
+  [ -z "${ROOTS[$f]+x}" ] || return 0
+  d=$(dirname -- "$f")
+  r=$(key "$f" root) || r=""
+  if [ -n "$r" ]; then
+    case $r in "~/"*) r=$HOME/${r#"~/"} ;; /*) ;; *) r=$d/$r ;; esac
+  else
+    r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null) || r=$d
+    [ -n "$r" ] || r=$d
+  fi
+  ROOTS[$f]=$(realpath -m -- "$r")
+}
+root_of() {  # root_of <file>: the folder this profile's sources must stay inside (absolute, resolved, no trailing /)
+  local f
+  root_find "$1"
+  f=$(readlink -f -- "$1") || f=$1
+  printf '%s\n' "${ROOTS[$f]}"
+}
+key_problems() {  # key_problems <file>: one line per key line whose key kigae doesn't know (a key line: its first
+  # word has a =; entries skips those, so each must be a known key, written at the start of the line)
+  awk -v keys="$KEYS" '
+    $1 ~ /^#/ || index($1, "=") == 0 { next }
+    { k = $1; sub(/=.*/, "", k) }
+    /^[ \t]/ { printf "line %d: key '"'"'%s'"'"' must start the line\n", NR, k; next }
+    index(keys, " " k " ") == 0 { printf "line %d: unknown key '"'"'%s'"'"'\n", NR, k }' "$1"
+}
+entries() {  # entries <file>: "<dest>\t<source>", source absolute; "?<raw>" for a form that isn't allowed
+  local f=$1 dest src root
+  root=$(root_of "$f")
   while read -r dest src; do
     case $dest in ''|\#*|*=*) continue ;; esac
-    src=${src//\$KIGAE_HOME/$KIGAE_HOME}; src=${src//\$HOME/$HOME}
+    case $src in
+      '') ;;
+      '$KIGAE_HOME/'*) src=$KIGAE_HOME/${src#'$KIGAE_HOME/'} ;;
+      /*|*'$'*|'~'*) src="?$src" ;;
+      *) src=$root/$src ;;
+    esac
     printf '%s\t%s\n' "$dest" "$src"
   done < "$f"
+}
+load_roots() {  # fill ROOTS_ALL (and the root_of cache) in this shell; an unreadable profile makes dest_problem refuse
+  local f
+  ROOTS_ALL=() ROOTS_ERR=""
+  for f in "$PROFILES"/*; do
+    pname_ok "${f##*/}" && [ -f "$f" ] || continue
+    if [ ! -r "$f" ]; then ROOTS_ERR="can't read the profile $f, so its root is unknown"; continue; fi
+    root_find "$f"
+    ROOTS_ALL+=("${ROOTS[$(readlink -f -- "$f")]}")
+  done
+  ROOTS_READY=1
+}
+all_roots() {  # every installed profile's root, sorted, one per line
+  [ -n "$ROOTS_READY" ] || load_roots
+  [ ${#ROOTS_ALL[@]} -eq 0 ] || printf '%s\n' "${ROOTS_ALL[@]}" | LC_ALL=C sort -u
 }
 hypr_last() { awk -F'\t' '$1 == ".config/hypr" { h = $0; next } { print } END { if (h) print h }'; }  # Hyprland reloads on every change it sees there
 
@@ -113,31 +170,38 @@ dest_problem() {  # dest_problem <dest>: says why <dest> can't be a profile path
   case $d in */|*//*|*$'\t'*|*$'\n'*) echo "'$d' is not a clean relative path"; return ;; esac
   [[ $d == .config/?* || $d == .local/share/?* ]] || { echo "'$d' is not under .config/ or .local/share/"; return; }
   case /$d/ in */../*|*/./*) echo "'$d' has a . or .. part"; return ;; esac
-  for r in "$(realpath -m -- "$S")" "$(realpath -m -- "$CONFD")" "$(realpath -m -- "$KIGAE_HOME")" "$(realpath -m -- "$K")"; do
+  [ -n "$ROOTS_READY" ] || load_roots
+  [ -z "$ROOTS_ERR" ] || { echo "$ROOTS_ERR"; return; }
+  for r in "$(realpath -m -- "$S")" "$(realpath -m -- "$CONFD")" "$(realpath -m -- "$KIGAE_HOME")" "$(realpath -m -- "$K")" \
+      ${ROOTS_ALL[@]+"${ROOTS_ALL[@]}"}; do
     overlaps "$H/$d" "$r" && { echo "'$d' overlaps $r"; return; }
   done
   return 0
 }
 
-src_problem() {  # src_problem <source>: says why <source> can't be linked to
-  local s=$1 r
+src_problem() {  # src_problem <source> <root>: says why <source> (as entries prints it) can't be linked to
+  local s=$1 root=$2 r
+  [[ $s != \?* ]] || { echo "source '${s#\?}' must be relative to the profile's root ($root) or start with \$KIGAE_HOME/"; return; }
   [[ $s == /* ]] || { echo "source '$s' is not an absolute path"; return; }
   [[ $s != *$'\t'* && $s != *$'\n'* ]] || { echo "source '$s' has a tab or newline"; return; }
   [ -e "$s" ] || { echo "$s is missing"; return; }
-  r=$(realpath -e -- "$s")
-  under "$r" "$(realpath -m -- "$KIGAE_HOME")" || under "$r" "$(realpath -m -- "$K")" \
-    || { echo "source $s is outside $KIGAE_HOME and $K"; return; }
+  r=$(realpath -e -- "$s") || { echo "$s can't be resolved"; return; }
+  under "$r" "$(realpath -m -- "$KIGAE_HOME")" || under "$r" "$(realpath -m -- "$root")" \
+    || { echo "source $s is outside the profile's root ($root) and \$KIGAE_HOME"; return; }
   return 0
 }
 
 validate() {  # validate <profile>: every path and source line is safe to act on, else die naming the first problem
-  local p=$1 f dest src why e pat seen=()
+  local p=$1 f dest src why e pat root seen=()
   f=$(pfile "$p") || exit 1
+  why=$(key_problems "$f" | head -1); [ -z "$why" ] || die "$p: $why (known keys:$KEYS)"
   if [ "$p" = "$BASE" ] && [ -n "$(entries "$f")" ]; then die "$p is the base (your own setup): it can't own paths"; fi
+  root=$(root_of "$f")
+  [ -d "$root" ] || die "$p: its root $root is not a folder"
   while IFS=$'\t' read -r dest src; do
     why=$(dest_problem "$dest"); [ -z "$why" ] || die "$p: $why"
     [ -n "$src" ] || die "$p: '$dest' has no source"
-    why=$(src_problem "$src"); [ -z "$why" ] || die "$p: $why (try: kigae install $p)"
+    why=$(src_problem "$src" "$root"); [ -z "$why" ] || die "$p: $why (try: kigae install $p)"
     for e in "${seen[@]}"; do overlaps "$H/$dest" "$H/$e" && die "$p: '$dest' and '$e' overlap (the same path, or one inside the other)"; done
     seen+=("$dest")
   done < <(entries "$f")
@@ -176,7 +240,7 @@ sandbox() {  # sandbox <profile> <dir>: a throwaway $HOME holding the profile's 
 }
 
 preflight() {  # preflight <profile>: refuse before touching anything (DRY: create nothing either)
-  local p=$1 f dest src c abs why missing="" sb out
+  local p=$1 f dest src c abs why missing="" sb out root
   f=$(pfile "$p") || exit 1
   validate "$p"
   for c in $(key "$f" requires); do command -v "$c" >/dev/null || missing+=" $c"; done
@@ -201,10 +265,12 @@ preflight() {  # preflight <profile>: refuse before touching anything (DRY: crea
     rm -rf "$sb"
     grep -q '^config ok' <<<"$out" || { echo "$out" | tail -5 >&2; die "$p: its Hyprland config doesn't load"; }
   else rm -rf "$sb"; fi
-  # check=<command> lines: each must exit 0 (e.g. the profile's shell starts with the installed Quickshell).
+  # check=<command> lines: each must exit 0 (e.g. the profile's shell starts with the installed Quickshell). They run
+  # from the profile's root, with KIGAE_ROOT set to it.
+  root=$(root_of "$f")
   while IFS= read -r c; do
     [ -n "$c" ] || continue
-    out=$(KIGAE_HOME=$KIGAE_HOME sh -c "$c" 2>&1 9>&-) || { echo "$out" | tail -5 >&2; die "$p: check failed: $c"; }
+    out=$(cd "$root" && KIGAE_ROOT=$root KIGAE_HOME=$KIGAE_HOME sh -c "$c" 2>&1 9>&-) || { echo "$out" | tail -5 >&2; die "$p: check failed: $c"; }
   done < <(sed -n 's/^check=//p' "$f")
 }
 
@@ -934,6 +1000,7 @@ cmd=${1:-status}; shift || true
 case $cmd in -h|--help|help) awk 'NR > 1 && /^# A profile/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"; exit 0 ;; esac
 home_ok
 load_config
+load_roots
 mkdir -p "$S" 2>/dev/null || true
 case $cmd in
   list)
@@ -1063,9 +1130,17 @@ case $cmd in
     [ $# -ge 2 ] && [ -d "$2" ] || die "usage: kigae sandbox <profile> <existing dir>"
     sandbox "$1" "$2" ;;
   install)
-    [ $# -ge 1 ] || die "usage: kigae install <profile>"
-    pfile "$1" >/dev/null
-    [ -x "$PROFILES/$1.install" ] || die "$1 has nothing to install"
-    "$PROFILES/$1.install" "${@:2}" ;;
+    [ $# -ge 1 ] || die "usage: kigae install <profile> [args]"
+    f=$(pfile "$1"); r=$(root_of "$f"); s=$(key "$f" install)
+    [ -n "$s" ] || die "$1 has nothing to install (no install= line)"
+    case /$s/ in //*|*/../*|*/./*|*$'\t'*|*$'\n'*) die "$1: install=$s must be a clean path inside the profile's root ($r)" ;; esac
+    [ -f "$r/$s" ] && [ -x "$r/$s" ] || die "$1: $r/$s is not an executable file"
+    under "$(realpath -e -- "$r/$s")" "$r" || die "$1: install=$s leads out of the profile's root ($r)"
+    (cd "$r" && KIGAE_ROOT=$r "./$s" "${@:2}") ;;
+  which)
+    [ $# -ge 1 ] || die "usage: kigae which <profile>"
+    f=$(pfile "$1")
+    if [ "$f" = /dev/null ]; then printf '%s\t-\n' "$f"; exit 0; fi
+    printf '%s\t%s\n' "$(readlink -f -- "$f")" "$(root_of "$f")" ;;
   *) die "unknown command $cmd (kigae help)" ;;
 esac

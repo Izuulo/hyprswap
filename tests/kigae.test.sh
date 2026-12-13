@@ -28,6 +28,7 @@ EOF
 name=Other Shell
 requires=sh
 ready=^other
+install=other.install
 .config/hypr   $KIGAE_HOME/hypr
 .config/fish   $KIGAE_HOME/fish
 .config/foot   $KIGAE_HOME/foot
@@ -212,7 +213,7 @@ printf '%s\n' quit quit quit quit quit > "$T/script"
 KIGAE_QUICK=5 "$Y/bin/kigae-session" >/dev/null 2>&1; rc=$?
 check '[ "$(cat "$T/runs")" = 3 ] && [ $rc -ne 0 ]' "three quick exits give up with an error"
 
-# kigae install passes its arguments on
+# kigae install passes its arguments on (install=other.install: the script sits in the profile's root, $T/profiles)
 printf '#!/bin/sh\necho "args: $*"\n' > "$T/profiles/other.install"; chmod +x "$T/profiles/other.install"
 check '[ "$(kigae install other --rebuild-qs)" = "args: --rebuild-qs" ]' "kigae install passes arguments to the install script"
 # kigae sandbox: a throwaway home with the profile's links
