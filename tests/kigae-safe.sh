@@ -10,6 +10,8 @@
 #   tests/kigae-safe.sh            headless only
 #   tests/kigae-safe.sh --nested   also start each profile in a nested Hyprland (a window on workspace 5, no focus:
 #                                 tests/kigae-nested.sh) and do a --now round trip inside it (bug 5's relink race)
+# The fingerprint covers this checkout and every profile root, so editing them (or another session committing in
+# them) while this runs gives a false "CHANGED"; run it again on a quiet tree.
 set -uo pipefail
 K=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 . "$K/tests/lib/overlay.sh"
@@ -19,30 +21,45 @@ cfg=${XDG_CONFIG_HOME:-$HOME/.config}/kigae/config
 names=$(overlay_kigae list --names) || { echo "kigae list failed (in the overlay)" >&2; exit 1; }
 base=$(head -1 <<<"$names")
 
-# The live setup's fingerprint: every path a profile can take over (type, mode, link target, contents), each
-# profile root's git status, the top of ~/.config, kigae's config and state, dots' old state and config (which any
-# kigae run outside the overlay would move or copy), and this checkout's status. It only reads, and kigae runs in
+# The live setup's fingerprint: every path a profile can take over (type, mode, link target, contents, and the same
+# for what a linked path resolves to), each profile root (its diff against HEAD, its untracked files' contents, and
+# the ignored files under the folders the profile links, which is what a running shell writes), the top of
+# ~/.config, kigae's config and state, dots' old state and config (which any kigae run outside the overlay would move
+# or copy), and this checkout. It only reads (git with GIT_OPTIONAL_LOCKS=0: no index refresh), and kigae runs in
 # the overlay. It must be the same after all of this as before.
+fp_tree() {  # fp_tree <path>: the path itself, followed if it is a link (find -H), three levels down, with contents
+  find -H "$1" -maxdepth 3 -printf '%p %y %m %l\n' 2>/dev/null | sort
+  find -H "$1" -maxdepth 3 -type f -exec sha256sum {} + 2>/dev/null | sort
+}
 live_fp() {
-  local p f r d S=${XDG_STATE_HOME:-$HOME/.local/state}/kigae
+  local p f r d t S=${XDG_STATE_HOME:-$HOME/.local/state}/kigae
   local OS=${XDG_STATE_HOME:-$HOME/.local/state}/yomichi/dots C=${XDG_CONFIG_HOME:-$HOME/.config}
+  local -x GIT_OPTIONAL_LOCKS=0
   for p in $names; do
     IFS=$'\t' read -r f r < <(overlay_kigae which "$p")
     [ -n "$f" ] || { echo "$p: no profile file"; continue; }
     [ "$f" = /dev/null ] && continue
+    echo "== $p ($r)"
     while read -r d _; do
       case $d in ''|\#*|*=*) continue ;; esac
       [ -e "$HOME/$d" ] || [ -L "$HOME/$d" ] || { echo "$d absent"; continue; }
-      find "$HOME/$d" -maxdepth 3 -printf '%p %y %m %l\n' 2>/dev/null | sort
-      find "$HOME/$d" -maxdepth 3 -type f -exec sha256sum {} + 2>/dev/null | sort
+      find "$HOME/$d" -maxdepth 0 -printf '%p %y %m %l\n'
+      fp_tree "$HOME/$d"
+      t=$(readlink -f -- "$HOME/$d") || continue
+      if [ -d "$r" ] && { [ "$t" = "$r" ] || [[ $t == "$r"/* ]]; }; then   # ignored files under the linked source
+        git -C "$r" ls-files -z -o -i --exclude-standard -- "$t" 2>/dev/null | (cd "$r" && xargs -0r sha256sum) | sort
+      fi
     done < "$f"
-    git -C "$r" status --porcelain 2>/dev/null | sed "s|^|$p: |"
+    git -C "$r" diff HEAD --binary 2>/dev/null | sha256sum
+    git -C "$r" status --porcelain 2>/dev/null
+    git -C "$r" ls-files -z -o --exclude-standard 2>/dev/null | (cd "$r" && xargs -0r sha256sum) | sort
   done
   find "$HOME/.config" -maxdepth 1 -printf '%P %y %l\n' | sort
   for d in "$S" "$OS" "$C/kigae" "$C/dots"; do
     echo "== $d"
     find "$d/" -path "$d/session.log" -prune -o -printf '%P %y %m %s %l\n' 2>/dev/null | sort
   done
+  git -C "$K" diff HEAD --binary 2>/dev/null | sha256sum
   git -C "$K" status --porcelain 2>/dev/null
 }
 fp0=$(live_fp | sha256sum)

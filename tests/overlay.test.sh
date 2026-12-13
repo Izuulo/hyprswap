@@ -20,4 +20,15 @@ check '[ "$(overlay_kigae list --names)" = home ] && [ ! -e "$T/home/.local/stat
 check '! overlay_kigae which nosuch 2>/dev/null' "overlay_kigae passes kigae's exit status through"
 mkdir -p "$T/home/.local/state/yomichi/dots"; echo home > "$T/home/.local/state/yomichi/dots/current"
 check '[ "$(overlay_kigae status --name 2>/dev/null)" = home ] && [ -d "$T/home/.local/state/yomichi/dots" ] && [ ! -L "$T/home/.local/state/yomichi/dots" ] && [ ! -e "$T/home/.local/state/kigae" ]' "overlay_kigae: dots' old state moves inside, stays put outside"
+check '[ "$(in_overlay sh -c "ls -A /run/dbus | wc -l")" = 0 ]' "system bus hidden"
+check '[ -z "$(in_overlay sh -c "ls -d /dev/i2c-* /dev/hidraw* /dev/input /dev/nvidia* /dev/dri 2>/dev/null")" ]' "no i2c, hidraw, input or GPU nodes by default"
+if [ -e /dev/dri ]; then
+  check '[ "$(OVERLAY_GPU=1 in_overlay sh -c "ls -d /dev/dri /dev/nvidia* 2>/dev/null")" = "$(ls -d /dev/dri /dev/nvidia* 2>/dev/null)" ] && [ -z "$(OVERLAY_GPU=1 in_overlay sh -c "ls -d /dev/i2c-* /dev/hidraw* 2>/dev/null")" ]' "OVERLAY_GPU=1 adds the GPU nodes and nothing else"
+fi
+check '[ "$(in_overlay sh -c "grep -c @ /proc/net/unix")" = 0 ]' "no abstract unix sockets visible (own network namespace)"
+if command -v socat >/dev/null; then   # one of ours, listening outside: reachable outside, not inside
+  ab=kigae-overlay-test-$$; socat ABSTRACT-LISTEN:"$ab",fork /dev/null 2>/dev/null & sp=$!; sleep 0.3
+  check 'socat -u /dev/null ABSTRACT-CONNECT:"$ab" && ! in_overlay socat -u /dev/null ABSTRACT-CONNECT:"$ab" 2>/dev/null' "an abstract socket outside can't be reached inside"
+  kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
+fi
 echo "overlay: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

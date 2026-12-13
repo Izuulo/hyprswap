@@ -71,6 +71,14 @@ cleanup() {
     [ -z "$pids" ] && break
     sleep 0.2
   done
+  # the --inner script, found by its command line: a Hyprland that started late (or never answered) dies with it,
+  # since the sandbox runs --die-with-parent
+  for c in /proc/[0-9]*/cmdline; do
+    [[ "$(tr '\0' ' ' < "$c" 2>/dev/null)" == *"kigae-nested.sh --inner $SB " ]] || continue
+    pid=${c#/proc/}; pid=${pid%/cmdline}
+    [ "$pid" != $$ ] && [ "$(stat -c %u "/proc/$pid" 2>/dev/null)" = "$(id -u)" ] && kill "$pid" 2>/dev/null
+  done
+  sleep 0.5
   # whatever outlived the nested Hyprland (daemonized shells): only ours, found by this sandbox's runtime dir
   for pid in $(grep -lsz "^XDG_RUNTIME_DIR=$SB/r\$" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3); do
     [ "$(stat -c %u "/proc/$pid" 2>/dev/null)" = "$(id -u)" ] && kill "$pid" 2>/dev/null
