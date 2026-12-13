@@ -32,7 +32,7 @@ if [ "${1:-}" = --inner ]; then   # run by the outer Hyprland's exec_cmd: become
   # This process has the live compositor's environment: point WAYLAND_DISPLAY at the parent socket by its full path,
   # so in_overlay binds exactly that one socket out of /run/user.
   export WAYLAND_DISPLAY; WAYLAND_DISPLAY=$(cat "$SB/parent-wayland")
-  OVERLAY_WAYLAND=1 OVERLAY_EXTRA_BIND=$SB in_overlay env -i HOME="$SB/home" XDG_RUNTIME_DIR="$SB/r" WAYLAND_DISPLAY="$WAYLAND_DISPLAY" \
+  OVERLAY_WAYLAND=1 OVERLAY_GPU=1 OVERLAY_EXTRA_BIND=$SB in_overlay env -i HOME="$SB/home" XDG_RUNTIME_DIR="$SB/r" WAYLAND_DISPLAY="$WAYLAND_DISPLAY" \
     PATH="$SB/stub:$(cat "$SB/path")" LANG="${LANG:-C.UTF-8}" XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Hyprland \
     KIGAE_HOME="$(cat "$SB/kigae-home")" KIGAE_NESTED=1 KIGAE_NESTED_LOG="$SB/execs.log" QS_UPSTREAM="$(cat "$SB/qs-upstream")" \
     dbus-run-session -- Hyprland -c "$SB/nested.lua" > "$SB/hyprland.log" 2>&1

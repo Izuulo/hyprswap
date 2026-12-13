@@ -31,4 +31,7 @@ if command -v socat >/dev/null; then   # one of ours, listening outside: reachab
   check 'socat -u /dev/null ABSTRACT-CONNECT:"$ab" && ! in_overlay socat -u /dev/null ABSTRACT-CONNECT:"$ab" 2>/dev/null' "an abstract socket outside can't be reached inside"
   kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
 fi
+# Only the nested Hyprland gets the GPU: kigae-nested.sh's --inner call has OVERLAY_GPU=1, nothing else does
+N=$K/tests/kigae-nested.sh
+check 'grep -q "^ *OVERLAY_WAYLAND=1 OVERLAY_GPU=1 OVERLAY_EXTRA_BIND=\$SB in_overlay env -i " "$N" && [ "$(grep -c OVERLAY_GPU=1 "$N")" = 1 ] && ! grep -q OVERLAY_GPU "$K/tests/kigae-safe.sh" && ! sed -n "/^overlay_kigae()/,/^}/p" "$K/tests/lib/overlay.sh" | grep -q OVERLAY_GPU' "OVERLAY_GPU=1 on the nested --inner call only"
 echo "overlay: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

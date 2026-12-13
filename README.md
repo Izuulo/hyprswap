@@ -202,7 +202,8 @@ tests/kigae-safe.sh --nested     # also starts each profile's whole Hyprland as 
   would be refused or a test fails.
 - **`safe_check=` lines.** Extra checks for your machine (a login screen's own test, say) go in
   `~/.config/kigae/config` as `safe_check=<command>` lines; `kigae-safe.sh` runs each one as a step, inside the
-  overlay sandbox too.
+  overlay sandbox too. There, like each profile's `kigae check` (and its `check=` lines), they run with no network,
+  no system or session bus, no `/run/user` and a minimal `/dev`, so a check that needs any of those fails here.
 - **`--nested`** runs `tests/kigae-nested.sh <profile>` for each profile: its whole Hyprland as a window on
   workspace 5 (no focus), inside the overlay sandbox, with a throwaway `$HOME`, its own runtime dir and session bus,
   and a deny-list for startup commands that reach outside. It checks that the config loads, the monitor rules apply,
