@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Nested test tier for `dots` profiles (step 3 of "How to test safely" in the 2026-12-08 switch report):
+# Nested test tier for kigae profiles:
 # start the profile's whole Hyprland as a window inside the running session and check that its shell comes up and
 # its monitor rules apply, without switching, logging out or touching the running desktop.
 #   tests/kigae-nested.sh <profile> [--timeout S] [--keep] [--shot] [--exec CMD]
@@ -8,7 +8,10 @@
 #     --shot       save a screenshot of each fake monitor to the sandbox (implies --keep)
 #     --exec CMD   afterwards run CMD (sh) against the nested instance and check the monitors again
 #
-# Isolation: the nested Hyprland runs with
+# Isolation: the nested Hyprland and every --exec command run inside tests/lib/overlay.sh (bubblewrap: / read-only,
+# the real home behind an overlay whose writes vanish, a fresh /tmp with only this sandbox folder bound, /run/user
+# hidden but for the parent Wayland socket, its own PID namespace), and every kigae call goes through it too (kigae
+# creates its state folder and moves dots' old state on its first run). Inside that, the nested Hyprland runs with
 #   - HOME = a throwaway home: the live base's links (copied as links), then the profile's links over them
 #   - its own XDG_RUNTIME_DIR (so its instance, qs instances and sockets live in the sandbox, and systemctl --user
 #     can't find the user manager), its own session bus (dbus-run-session), env -i (nothing inherited but PATH/LANG)
@@ -16,17 +19,24 @@
 #   - a wrapper config (nested.lua) that skips startup commands with side effects outside the sandbox (keyrings,
 #     polkit agents, KWallet, hypridle, matugen/wallpaper hooks, mpris-proxy, gammastep, ...) and logs every exec
 # Monitors: the nested instance gets headless outputs named like the real ones (DP-3, DP-1), so the profile's
-# monitor rules apply to them; each is compared with the rule in yomichi's config/hypr/hyprland.lua.
-# The window opens on workspace 5 without focus. Cleanup ends only processes carrying this sandbox's runtime dir.
+# monitor rules apply to them; each is compared with the live monitor of that name (a difference is a warning: the
+# profile may set it differently). The window opens on workspace 5 without focus; that exec is the only thing sent to
+# the live Hyprland. Cleanup ends only processes carrying this sandbox's runtime dir.
 set -uo pipefail
-Y=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+K=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+. "$K/tests/lib/overlay.sh"
 
-if [ "${1:-}" = --inner ]; then   # run by the outer Hyprland's exec_cmd: become the nested session
+if [ "${1:-}" = --inner ]; then   # run by the outer Hyprland's exec_cmd: become the nested session, in the overlay
   SB=$2
-  exec env -i HOME="$SB/home" XDG_RUNTIME_DIR="$SB/r" WAYLAND_DISPLAY="$(cat "$SB/parent-wayland")" \
+  case $SB in /tmp/dn.*) ;; *) echo "kigae-nested: --inner needs a sandbox made by this script" >&2; exit 2 ;; esac
+  # This process has the live compositor's environment: point WAYLAND_DISPLAY at the parent socket by its full path,
+  # so in_overlay binds exactly that one socket out of /run/user.
+  export WAYLAND_DISPLAY; WAYLAND_DISPLAY=$(cat "$SB/parent-wayland")
+  OVERLAY_WAYLAND=1 OVERLAY_EXTRA_BIND=$SB in_overlay env -i HOME="$SB/home" XDG_RUNTIME_DIR="$SB/r" WAYLAND_DISPLAY="$WAYLAND_DISPLAY" \
     PATH="$SB/stub:$(cat "$SB/path")" LANG="${LANG:-C.UTF-8}" XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Hyprland \
-    KIGAE_NESTED=1 KIGAE_NESTED_LOG="$SB/execs.log" QS_UPSTREAM="$(cat "$SB/qs-upstream")" \
+    KIGAE_HOME="$(cat "$SB/kigae-home")" KIGAE_NESTED=1 KIGAE_NESTED_LOG="$SB/execs.log" QS_UPSTREAM="$(cat "$SB/qs-upstream")" \
     dbus-run-session -- Hyprland -c "$SB/nested.lua" > "$SB/hyprland.log" 2>&1
+  exit
 fi
 
 p=${1:?usage: tests/kigae-nested.sh <profile> [--timeout S] [--keep] [--shot]}; shift
@@ -40,24 +50,43 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac; shift
 done
-PF=$Y/config/dots/profiles/$p
-[ -f "$PF" ] || { echo "no profile $p" >&2; exit 2; }
+PF=$(overlay_kigae which "$p" 2>/dev/null | cut -f1) && [ -n "$PF" ] || { echo "no profile $p (kigae list)" >&2; exit 2; }
 [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && [ -n "${WAYLAND_DISPLAY:-}" ] || { echo "needs a running Hyprland session" >&2; exit 2; }
 ready=$(sed -n 's/^ready=//p' "$PF" | tail -1)
+live_mons=$(hyprctl monitors -j)   # the real monitors: the nested instance gets headless ones with the same names
+names=$(jq -r '.[].name' <<<"$live_mons")
+[ -n "$names" ] || { echo "hyprctl monitors found no live monitors" >&2; exit 2; }
 
 SB=$(mktemp -d /tmp/dn.XXXXXX)   # short: unix socket paths (run/hypr/<61-char instance>/.socket2.sock) max 108 bytes
 mkdir -p "$SB/home" "$SB/r" "$SB/stub"; chmod 700 "$SB/r"
 case $WAYLAND_DISPLAY in /*) echo "$WAYLAND_DISPLAY" ;; *) echo "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ;; esac > "$SB/parent-wayland"
 echo "$PATH" > "$SB/path"
 echo "${QS_UPSTREAM:-$HOME/.local/opt/quickshell-upstream}" > "$SB/qs-upstream"   # the private Quickshell lives in the real home
+echo "${KIGAE_HOME:-$HOME/.local/share/kigae}" > "$SB/kigae-home"   # fetched sources, which the links may point into
+nested=""   # the nested instance's signature, once it is up: cleanup only ever talks to that one
+cleanup() {
+  [ -n "$nested" ] && HYPRLAND_INSTANCE_SIGNATURE=$nested XDG_RUNTIME_DIR=$SB/r timeout 3 hyprctl dispatch 'hl.dsp.exit()' >/dev/null 2>&1
+  for _ in $(seq 25); do
+    pids=$(grep -lsz "^XDG_RUNTIME_DIR=$SB/r\$" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3)
+    [ -z "$pids" ] && break
+    sleep 0.2
+  done
+  # whatever outlived the nested Hyprland (daemonized shells): only ours, found by this sandbox's runtime dir
+  for pid in $(grep -lsz "^XDG_RUNTIME_DIR=$SB/r\$" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3); do
+    [ "$(stat -c %u "/proc/$pid" 2>/dev/null)" = "$(id -u)" ] && kill "$pid" 2>/dev/null
+  done
+  if [ -n "$keep" ]; then echo "kept: $SB"; else rm -rf "$SB"; fi
+}
+trap cleanup EXIT
+kg() { OVERLAY_EXTRA_BIND=$SB overlay_kigae "$@"; }   # kigae, sandboxed; it can write only to $SB
 pass=0; fail=0
 ok()  { echo "  ok    $*"; pass=$((pass + 1)); }
 bad() { echo "  FAIL  $*"; fail=$((fail + 1)); }
 
-# The home: the base as it is live (its links, copied as links: the base owns no paths in dots, it is whatever its
+# The home: the base as it is live (its links, copied as links: the base owns no paths in kigae, it is whatever its
 # own installer linked), then the profile's links over it, as a real switch would leave them.
-base=$("$Y/bin/kigae" status --base) || { echo "kigae status failed" >&2; exit 1; }
-[ "$("$Y/bin/kigae" status --name)" = "$base" ] || { echo "the live desktop isn't on the base ($base); switch back first" >&2; exit 2; }
+base=$(kg status --base) || { echo "kigae status failed" >&2; exit 1; }
+[ "$(kg status --name)" = "$base" ] || { echo "the live desktop isn't on the base ($base); switch back first" >&2; exit 2; }
 mkdir -p "$SB/home/.config" "$SB/home/.local/bin"
 for d in "$HOME/.config" "$HOME/.config/quickshell" "$HOME/.config/caelestia" "$HOME/.local/bin"; do
   [ -d "$d" ] || continue
@@ -65,10 +94,11 @@ for d in "$HOME/.config" "$HOME/.config/quickshell" "$HOME/.config/caelestia" "$
   find "$d" -mindepth 1 -maxdepth 1 -type l -exec cp -P -t "$SB/home/$rel" {} +
 done
 [ -d "$HOME/.config/menubar" ] && cp -r "$HOME/.config/menubar" "$SB/home/.config/menubar"   # the bar's settings
-[ -f "$HOME/.config/kigae/config" ] && mkdir -p "$SB/home/.config/kigae" && cp "$HOME/.config/kigae/config" "$SB/home/.config/kigae/"
+# kigae's config and profile links, so kigae run in the nested home (--exec) knows the same profiles
+[ -d "$HOME/.config/kigae" ] && [ ! -L "$HOME/.config/kigae" ] && cp -rP "$HOME/.config/kigae" "$SB/home/.config/"
 if [ "$p" != "$base" ]; then
   mkdir -p "$SB/prof"
-  "$Y/bin/kigae" sandbox "$p" "$SB/prof" || { echo "kigae sandbox failed" >&2; exit 1; }
+  kg sandbox "$p" "$SB/prof" || { echo "kigae sandbox failed" >&2; exit 1; }
   (cd "$SB/prof" && find . -type l) | while read -r l; do
     l=${l#./}; mkdir -p "$(dirname "$SB/home/$l")"; ln -sfn "$(readlink "$SB/prof/$l")" "$SB/home/$l"
   done
@@ -110,7 +140,7 @@ dofile(home .. "/.config/hypr/hyprland.lua")
 EOF
 
 echo "nested $p (sandbox $SB)"
-cmd="$Y/tests/kigae-nested.sh --inner $SB"
+cmd="$K/tests/kigae-nested.sh --inner $SB"
 hyprctl dispatch "hl.dsp.exec_cmd(\"$cmd\", { workspace = \"5 silent\", no_focus = true })" >/dev/null
 
 # Talk to the nested instance from here on
@@ -121,50 +151,27 @@ for _ in $(seq 100); do
   [ -n "$sock" ] && [ -S "$sock/.socket.sock" ] && break
   sleep 0.2
 done
-cleanup() {
-  [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && timeout 3 hyprctl dispatch 'hl.dsp.exit()' >/dev/null 2>&1
-  for _ in $(seq 25); do
-    pids=$(grep -lsz "^XDG_RUNTIME_DIR=$SB/r\$" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3)
-    [ -z "$pids" ] && break
-    sleep 0.2
-  done
-  # whatever outlived the nested Hyprland (daemonized shells): only ours, found by this sandbox's runtime dir
-  for pid in $(grep -lsz "^XDG_RUNTIME_DIR=$SB/r\$" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3); do
-    [ "$(stat -c %u "/proc/$pid" 2>/dev/null)" = "$(id -u)" ] && kill "$pid" 2>/dev/null
-  done
-  if [ -n "$keep" ]; then echo "kept: $SB"; else rm -rf "$SB"; fi
-}
-trap cleanup EXIT
 if [ -z "$sock" ] || [ ! -S "$sock/.socket.sock" ]; then
   bad "nested Hyprland didn't start (log: $SB/hyprland.log, $SB/r/hypr/*/hyprland.log)"; grep -E "ERR|CRIT" "$SB/hyprland.log" "$SB"/r/hypr/*/hyprland.log 2>/dev/null | tail -5; keep=1; exit 1
 fi
-export HYPRLAND_INSTANCE_SIGNATURE=$(basename "$sock")
+nested=$(basename "$sock"); export HYPRLAND_INSTANCE_SIGNATURE=$nested
 ok "nested Hyprland up ($(hyprctl version -j | jq -r .tag))"
 errs=$(hyprctl configerrors 2>/dev/null | grep -v '^$' | grep -vi 'no errors')
 [ -z "$errs" ] && ok "config loaded without errors" || bad "config errors: $(head -3 <<<"$errs")"
 
 # Fake monitors with the real names, so the monitor rules for them apply
-names=$(sed -n 's/^hl\.monitor({ *output *= *"\([^"]\+\)".*/\1/p' "$Y/config/hypr/hyprland.lua")
 for n in $names; do hyprctl output create headless "$n" >/dev/null 2>&1; done
 sleep 1
-check_monitors() {  # each fake monitor against its rule in yomichi's hyprland.lua
-  local mons rule mode pos tr w h hz x yy got gw gh ghz gx gy gt want is
+warn_n=0
+check_monitors() {  # each fake monitor against the live monitor of the same name; differences are warnings
+  local mons n want got
   mons=$(hyprctl monitors -j)
   for n in $names; do
-    rule=$(grep "^hl\.monitor({ *output *= *\"$n\"" "$Y/config/hypr/hyprland.lua")
-    mode=$(sed -n 's/.*mode *= *"\([^"]*\)".*/\1/p' <<<"$rule"); pos=$(sed -n 's/.*position *= *"\([^"]*\)".*/\1/p' <<<"$rule")
-    tr=$(sed -n 's/.*transform *= *\([0-9]\).*/\1/p' <<<"$rule"); tr=${tr:-0}
-    w=${mode%%x*}; h=${mode#*x}; h=${h%%@*}; hz=${mode#*@}; x=${pos%%x*}; yy=${pos#*x}
-    got=$(jq -r --arg n "$n" '.[] | select(.name == $n) | "\(.width) \(.height) \(.refreshRate) \(.x) \(.y) \(.transform)"' <<<"$mons")
-    if [ -z "$got" ]; then bad "$n: no such monitor in the nested instance"; continue; fi
-    read -r gw gh ghz gx gy gt <<<"$got"
-    want="${w}x${h}@${hz} at ${x}x${yy} transform $tr"; is="${gw}x${gh}@${ghz} at ${gx}x${gy} transform $gt"
-    if [ "$gw" = "$w" ] && [ "$gh" = "$h" ] && [ "$gx" = "$x" ] && [ "$gy" = "$yy" ] && [ "$gt" = "$tr" ] \
-       && awk -v a="$ghz" -v b="$hz" 'BEGIN { exit !((a - b) < 0.5 && (b - a) < 0.5) }'; then
-      ok "$n: $is"
-    else
-      bad "$n: $is, expected $want"
-    fi
+    want=$(jq -r --arg n "$n" '.[] | select(.name == $n) | "\(.width)x\(.height)@\(.refreshRate|floor) at \(.x)x\(.y) scale \(.scale) transform \(.transform)"' <<<"$live_mons")
+    got=$(jq -r --arg n "$n" '.[] | select(.name == $n) | "\(.width)x\(.height)@\(.refreshRate|floor) at \(.x)x\(.y) scale \(.scale) transform \(.transform)"' <<<"$mons")
+    if [ -z "$got" ]; then bad "$n: no such monitor in the nested instance"
+    elif [ "$got" = "$want" ]; then ok "$n: $got"
+    else echo "  warn  $n: $got (live: $want; the profile sets it differently)"; warn_n=$((warn_n + 1)); fi
   done
 }
 check_monitors
@@ -192,7 +199,8 @@ dups=$(hyprctl binds -j | jq -r '.[] | "\(.submap) \(.modmask) \(.key|ascii_down
 # point at it; NESTED_HOME too), then check the monitors again. For reproducing bugs, e.g. a relink + reload.
 if [ -n "$then" ]; then
   echo "  exec  $then"
-  (export NESTED_HOME=$SB/home HOME=$SB/home; cd "$SB/home" && sh -c "$then") 2>&1 | sed 's/^/        /'
+  OVERLAY_EXTRA_BIND=$SB in_overlay env HOME="$SB/home" XDG_RUNTIME_DIR="$SB/r" HYPRLAND_INSTANCE_SIGNATURE="$nested" \
+    NESTED_HOME="$SB/home" KIGAE_HOME="$(cat "$SB/kigae-home")" sh -c "cd \$HOME && $then" 2>&1 | sed 's/^/        /'
   sleep 1
   check_monitors
 fi
@@ -205,5 +213,5 @@ if [ -n "$shot" ] && command -v grim >/dev/null; then
   done
 fi
 [ -s "$SB/execs.log" ] && { echo "  startup commands (execs.log; their output is in exec-out.log):"; sed 's/^/    /' "$SB/execs.log"; }
-echo "$pass passed, $fail failed"
+echo "$pass passed, $fail failed, $warn_n warnings"
 [ "$fail" -eq 0 ]
