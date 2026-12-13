@@ -1,0 +1,1 @@
+-- example: your Hyprland config
