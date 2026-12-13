@@ -218,6 +218,7 @@ apply() {  # apply <profile> [checked]: from the current profile to <profile>, v
   [ "${2:-}" = checked ] || preflight "$to"
   if [ "$from" != "$BASE" ]; then
     put "$S/txn" "leave $from" || die "can't write $S/txn"
+    sync -- "$S/txn" "$S" 2>/dev/null || true   # on disk before any record: after a power cut, recovery sees it
     deactivate "$from" || die "couldn't fully leave $from (see above). Fix the cause, then run: kigae repair"
     stop_apps "$from"
   fi
@@ -226,6 +227,7 @@ apply() {  # apply <profile> [checked]: from the current profile to <profile>, v
       rm -f -- "$S/txn"; die "not switched to $to: couldn't back up its paths first (see above); you are on $BASE"
     fi
     put "$S/txn" "enter $to" || die "can't write $S/txn"
+    sync -- "$S/txn" "$S" 2>/dev/null || true
     if ! activate "$to"; then
       warn "switching to $to failed; putting everything back"
       recover || die "couldn't put everything back (see above); fix the cause, then run: kigae repair"

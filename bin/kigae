@@ -55,8 +55,12 @@
 set -euo pipefail
 umask 022
 
-K=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
-export KIGAE_HOME=${KIGAE_HOME:-$HOME/.local/share/kigae}
+K=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)   # a checkout, or the install PREFIX (~/.local)
+# kigae's own files, which no profile path may cover: a checkout as a whole, an install only its own files (under
+# PREFIX=~/.local, K is ~/.local, which holds ~/.local/share, where profile paths may go)
+KIGAE_OWN=("$K/bin/kigae" "$K/bin/kigae-session" "$K/lib/kigae" "$K/share/kigae")
+[ ! -e "$K/.git" ] || KIGAE_OWN+=("$K")
+export KIGAE_HOME=${KIGAE_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/kigae/sources}
 S=${XDG_STATE_HOME:-$HOME/.local/state}/kigae
 CONFD=${XDG_CONFIG_HOME:-$HOME/.config}/kigae
 PROFILES=${KIGAE_PROFILES:-$CONFD/profiles}
@@ -166,7 +170,8 @@ case $cmd in
       "")
         lock; put "$S/pending" "$to" || die "can't write $S/pending"; unlock
         splash out "$to"; sleep "${KIGAE_SPLASH_WAIT:-0.8}"
-        exit_hyprland ;;
+        # Hyprland didn't take the exit: drop the request, or the next deliberate logout would become this switch
+        exit_hyprland || { rm -f "$S/pending"; die "couldn't make Hyprland exit (hyprctl failed); not switching"; } ;;
     esac
     [ -z "$DRIFT" ] || exit 3 ;;
   plan)
@@ -227,7 +232,8 @@ case $cmd in
     lock
     recover || die "couldn't undo an unfinished switch (kigae repair)"
     p=$(current); [ "$p" = "$BASE" ] && exit 0
-    put "$S/txn" "leave $p"
+    put "$S/txn" "leave $p" || die "can't write $S/txn"
+    sync -- "$S/txn" "$S" 2>/dev/null || true
     deactivate "$p" || die "couldn't fully leave $p (see above); run: kigae repair"
     rm -f "$S/txn" "$S/just-switched" "$S/switched-at"; stop_apps "$p"
     echo "kigae: $p failed right after the switch; back on $BASE" >&2

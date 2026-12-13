@@ -108,7 +108,9 @@ restore_backup() {  # restore_backup <file> <yes>
   [ -f "$m" ] || die "$m is missing: can't tell which paths the backup holds"
   mapfile -t lines < <(sed -n 's/^#backup\t//p' "$m")
   [ ${#lines[@]} -gt 0 ] || die "the backup holds no paths"
-  for d in "${lines[@]}"; do [ -z "$(dest_problem "${d%%$'\t'*}")" ] || die "the manifest names '${d%%$'\t'*}', which kigae would never back up"; done
+  # Only the paths' shape and kigae's own folders: a root added since may cover a backed-up path, and this is the last
+  # resort, so it must still work then (it shows every path and asks first).
+  for d in "${lines[@]}"; do [ -z "$(dest_problem "${d%%$'\t'*}" noroots)" ] || die "the manifest names '${d%%$'\t'*}', which kigae would never back up"; done
   [ -z "$(applied)" ] && ! unfinished || die "you are on $(current), not $(title "$BASE"); switch back first (kigae switch $BASE), then restore"
   echo "This puts these paths back as they are in $(tl "$file"):"
   for d in "${lines[@]}"; do
@@ -185,7 +187,9 @@ init() {  # init [--base <name>]
     case $1 in --base) [ $# -ge 2 ] || die "usage: kigae init [--base <name>]"; b=$2; shift 2 ;; *) die "unknown option $1" ;; esac
   done
   for c in tar sha256sum flock find; do command -v "$c" >/dev/null || die "kigae needs $c"; done
-  under "$(realpath -m -- "$CONFD")" "$(realpath -m -- "$K")" && die "$CONFD leads into $K; not writing the config there"
+  for c in "${KIGAE_OWN[@]}"; do
+    overlaps "$(realpath -m -- "$CONFD")" "$(realpath -m -- "$c")" && die "$CONFD leads into $c; not writing the config there"
+  done
   lock
   recover || die "an earlier switch couldn't be undone (kigae repair)"
   [ -z "$(applied)" ] || die "you are on $(current): kigae init records your own setup, so switch back first (kigae switch $BASE)"

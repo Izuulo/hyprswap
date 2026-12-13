@@ -2,7 +2,7 @@
 
 # Saved logins (org.freedesktop.secrets) must stay with one owner in every profile, when the config names it
 # (secrets=ksecretd keeps them on KWallet; no secrets= line, no check). Every query has a
-# timeout: when the name is stuck, anything that asks hangs forever (docs/notes/2026-12-09-secrets-service-incident.md).
+# timeout: when the name is stuck (a D-Bus activation that never finishes), anything that asks it hangs forever.
 secrets_owner() {  # prints the owner's process name, or nothing when nobody answers
   [ -n "${KIGAE_SECRETS_OWNER+x}" ] && { echo "$KIGAE_SECRETS_OWNER"; return; }   # tests
   timeout 3 busctl --user status org.freedesktop.secrets 2>/dev/null | sed -n 's/^Comm=//p'

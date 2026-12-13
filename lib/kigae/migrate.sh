@@ -47,7 +47,7 @@ mig_finish() {  # (locked, after the rename) the link at the old path, then the 
   mig_reclaim || return 1
   mig_link || return 1
   [ -L "$OLD_S" ] && [ "$(readlink -- "$OLD_S")" = "$S" ] || { warn "$(tl "$OLD_S") is not the link to $(tl "$S") it should be"; return 1; }
-  sync -- "${OLD_S%/*}" 2>/dev/null || true
+  sync -- "${OLD_S%/*}" "${S%/*}" 2>/dev/null || true   # the link, and the rename that put $S in place
   fault || return 1                                  # tests: a record that can't be rewritten
   for t in "$S"/applied-*.tsv.kigae-mig "$S"/forgotten/*.tsv.kigae-mig; do
     [ -f "$t" ] || continue

@@ -32,6 +32,10 @@ link_profile() { ln -s "$T/desk/kigae.profile" "$HOME/.config/kigae/profiles/${1
 # --- roots and sources ---
 fresh; link_profile
 check '[ "$(kigae which desk | cut -f2)" = "$T/desk" ]' "root is the git toplevel of the linked file"
+mkdir -p "$T/desk/kigae" "$T/elsewhere"; git -C "$T/elsewhere" init -q; cp "$T/desk/kigae.profile" "$T/desk/kigae/sub.profile"
+ln -s "$T/desk/kigae/sub.profile" "$HOME/.config/kigae/profiles/sub"
+check '[ "$(GIT_DIR=$T/elsewhere/.git GIT_WORK_TREE=$T/elsewhere kigae which sub | cut -f2)" = "$T/desk" ]' "the root ignores GIT_DIR/GIT_WORK_TREE from the environment"
+rm "$HOME/.config/kigae/profiles/sub"
 check 'kigae switch desk --now >/dev/null 2>&1' "a profile with a relative source switches"
 check '[ "$(readlink "$HOME/.config/foot")" = "$T/desk/config/foot" ]' "relative source resolved against the root"
 check '[ "$(readlink "$HOME/.local/share/extra")" = "$T/khome/extra" ]' "\$KIGAE_HOME source expanded"
@@ -152,6 +156,47 @@ printf '.config/foot   x\n' > "$HOME/.config/deskrepo/kigae.profile"; kigae add 
 printf '.config/deskrepo/y   config/foot\n' > "$T/desk/kigae.profile"
 kigae add "$T/desk" >/dev/null 2>&1; check '[ $? -ne 0 ] && [ ! -L "$HOME/.config/kigae/profiles/desk" ]' "add refuses a path inside another profile's root"
 check '[ -z "$(ls -A "$HOME/.config/kigae/profiles" | grep -v "^inner$")" ]' "a refused add leaves nothing (not even a temp link) in the profiles folder"
+
+# add takes the lock: while another kigae run holds it, add waits, then gives up without linking anything
+fresh; mkdir -p "$HOME/.local/state/kigae"
+( exec 9>>"$HOME/.local/state/kigae/lock"; flock 9; sleep 4 ) & holder=$!; sleep 0.3
+KIGAE_LOCK_WAIT=1 kigae add "$T/desk" >/dev/null 2>&1; rc=$?
+check '[ $rc -ne 0 ] && [ ! -L "$HOME/.config/kigae/profiles/desk" ]' "add waits for the lock and links nothing without it"
+kill $holder 2>/dev/null; wait $holder 2>/dev/null
+# a new root may not make an existing profile's paths invalid
+fresh; kigae add "$T/desk" >/dev/null 2>&1
+mkdir -p "$HOME/.config/foot/newrepo/x"; printf '.local/share/newthing   x\n' > "$HOME/.config/foot/newrepo/kigae.profile"
+out=$(kigae add "$HOME/.config/foot/newrepo" 2>&1); rc=$?
+check '[ $rc -ne 0 ] && [ ! -L "$HOME/.config/kigae/profiles/newrepo" ]' "add refuses a root that would make another profile's path invalid"
+check 'grep -q "desk" <<<"$out"' "the refusal names the profile it would break: $out"
+check 'kigae check desk >/dev/null 2>&1' "the existing profile still passes"
+
+# restore-backup checks a manifest's paths by their shape and kigae's own folders, not today's roots: a later profile
+# whose root sits on a backed-up path doesn't make the last-resort tool refuse
+fresh; kigae add "$T/desk" >/dev/null 2>&1; kigae init >/dev/null 2>&1
+bk=$(ls "$HOME"/.local/state/kigae/backups/*-init.tar | head -1)
+mkdir -p "$HOME/.config/foot/later"; printf 'name=Later\n' > "$HOME/.config/foot/later/kigae.profile"
+ln -s "$HOME/.config/foot/later/kigae.profile" "$HOME/.config/kigae/profiles/later"   # by hand: add would refuse it
+out=$(kigae restore-backup "$bk" --yes 2>&1); rc=$?
+check '[ $rc -eq 0 ]' "restore-backup still works when a root now covers a backed-up path: $out"
+
+# --- installed layout: make install PREFIX=~/.local, run from there ---
+fresh; inst=$HOME/.local
+make -s -C "$K" install PREFIX="$inst" >/dev/null 2>&1
+check '[ -x "$inst/bin/kigae" ] && [ -f "$inst/lib/kigae/profiles.sh" ]' "make install copies kigae into PREFIX"
+out=$("$inst/bin/kigae" add "$T/desk" 2>&1); rc=$?
+check '[ $rc -eq 0 ]' "the installed kigae adds a profile with a .local/share path: $out"
+out=$("$inst/bin/kigae" switch desk --now 2>&1); rc=$?
+check '[ $rc -eq 0 ] && [ "$(readlink "$HOME/.local/share/extra")" = "$T/khome/extra" ]' "the installed kigae switches it: $out"
+"$inst/bin/kigae" switch home --now >/dev/null 2>&1
+printf '.local/share/kigae/switcher   config/foot\n' > "$T/desk/kigae.profile"
+"$inst/bin/kigae" check desk >/dev/null 2>&1; check '[ $? -ne 0 ]' "the installed kigae still refuses a path over its own files"
+check '[ "$(grep "^S=" "$inst/share/kigae/session/user-session.sh")" = "S=$inst/bin/kigae-session" ]' "make install points the login hook at PREFIX/bin"
+# with no $KIGAE_HOME, fetched sources default to ~/.local/share/kigae/sources (not next to the installed share files)
+fresh; mkdir -p "$HOME/.local/share/kigae/sources/extra"
+printf '.local/share/extra   $KIGAE_HOME/extra\n' > "$T/desk/kigae.profile"; link_profile
+env -u KIGAE_HOME "$K/bin/kigae" switch desk --now >/dev/null 2>&1
+check '[ "$(readlink "$HOME/.local/share/extra")" = "$HOME/.local/share/kigae/sources/extra" ]' "KIGAE_HOME defaults to ~/.local/share/kigae/sources"
 
 # list: the table shows each profile's root
 fresh; kigae add "$T/desk" >/dev/null 2>&1

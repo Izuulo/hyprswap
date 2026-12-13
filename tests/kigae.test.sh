@@ -213,6 +213,47 @@ printf '%s\n' quit quit quit quit quit > "$T/script"
 KIGAE_QUICK=5 "$Y/bin/kigae-session" >/dev/null 2>&1; rc=$?
 check '[ "$(cat "$T/runs")" = 3 ] && [ $rc -ne 0 ]' "three quick exits give up with an error"
 
+# A check= that hangs between two runs (no compositor there) times out, and Hyprland still starts
+hang_profile() { printf '%s\n' 'check=sleep 600; true' '.config/foot   $KIGAE_HOME/foot' > "$T/profiles/hang"; put_pending hang; }
+setup; hang_profile; printf '%s\n' logout > "$T/script"
+t0=$(date +%s); KIGAE_CHECK_TIMEOUT=1 timeout 60 "$Y/bin/kigae-session" >/dev/null 2>&1; dt=$(( $(date +%s) - t0 ))
+check '[ "$(cat "$T/runs" 2>/dev/null)" = 1 ] && [ $dt -lt 20 ]' "a hanging check= times out at apply-pending and Hyprland starts (${dt}s)"
+check '[ "$(kigae status --name)" = yomichi ] && [ ! -e "$(S)/pending" ]' "the timed-out switch is dropped: still on the base"
+t0=$(date +%s); KIGAE_CHECK_TIMEOUT=1 timeout 60 "$Y/bin/kigae" check hang >/dev/null 2>&1; rc=$?; dt=$(( $(date +%s) - t0 ))
+check '[ $rc -ne 0 ] && [ $dt -lt 20 ]' "kigae check gives up on a hanging check= (${dt}s)"
+# and the loop's own timeout around every kigae call, should kigae itself hang
+setup; hang_profile; printf '%s\n' logout > "$T/script"
+t0=$(date +%s); KIGAE_CHECK_TIMEOUT=600 KIGAE_STEP_TIMEOUT=2 KIGAE_STEP_KILL=1 timeout 60 "$Y/bin/kigae-session" >/dev/null 2>&1
+dt=$(( $(date +%s) - t0 ))
+check '[ "$(cat "$T/runs" 2>/dev/null)" = 1 ] && [ $dt -lt 30 ]' "the loop times out a hanging kigae call and Hyprland starts (${dt}s)"
+check '[ "$(kigae status --name)" = yomichi ] && ! kigae status | grep -q UNFINISHED' "after the loop's timeout, still on the base"
+
+# The base's own profile file is never validated on the way back (an unknown key there can't trap you elsewhere)
+setup
+kigae switch other --now >/dev/null 2>&1
+echo 'colour=blue' >> "$T/profiles/yomichi"
+kigae switch yomichi --now >/dev/null 2>&1; rc=$?
+check '[ $rc -eq 0 ] && [ "$(kigae status --name)" = yomichi ] && [ "$(readlink "$HOME/.config/hypr")" = "$T/repo/hypr" ]' "switching back to a base with an unknown key works"
+
+# A config written with CRLF line ends still works (values are trimmed)
+setup
+printf 'base=yomichi\r\nsecrets=ksecretd  \r\n' > "$HOME/.config/kigae/config"
+check '[ "$(kigae status --base 2>/dev/null)" = yomichi ]' "a CRLF config: base= is read without the \\r"
+check 'kigae switch other --now >/dev/null 2>&1 && kigae switch yomichi --now >/dev/null 2>&1' "a CRLF config: switching (secrets gate included) works"
+
+# If Hyprland can't be told to exit, no pending switch is left behind for the next logout
+setup
+mkdir -p "$T/failbin"; printf '#!/bin/sh\nexit 1\n' > "$T/failbin/hyprctl"; chmod +x "$T/failbin/hyprctl"
+PATH="$T/failbin:$PATH" KIGAE_SESSION=1 KIGAE_NO_EXIT= kigae switch other >/dev/null 2>&1; rc=$?
+check '[ $rc -ne 0 ] && [ ! -e "$(S)/pending" ]' "a failed exit_hyprland removes pending"
+
+# The escape from a text console (README, Login): no compositor, no loop, kigae switch <base> --now still goes back
+setup
+kigae switch other --now >/dev/null 2>&1; : > "$SANDBOX_CALLS"
+env -u KIGAE_SESSION -u HYPRLAND_INSTANCE_SIGNATURE -u WAYLAND_DISPLAY KIGAE_NO_EXIT= "$Y/bin/kigae" switch yomichi --now >/dev/null 2>&1; rc=$?
+check '[ $rc -eq 0 ] && [ "$(kigae status --name)" = yomichi ] && [ "$(readlink "$HOME/.config/hypr")" = "$T/repo/hypr" ]' "from a console with no compositor, switch <base> --now goes back"
+check '! grep -q "^hyprctl" "$SANDBOX_CALLS"' "the console escape doesn't call hyprctl"
+
 # kigae install passes its arguments on (install=other.install: the script sits in the profile's root, $T/profiles)
 printf '#!/bin/sh\necho "args: $*"\n' > "$T/profiles/other.install"; chmod +x "$T/profiles/other.install"
 check '[ "$(kigae install other --rebuild-qs)" = "args: --rebuild-qs" ]' "kigae install passes arguments to the install script"

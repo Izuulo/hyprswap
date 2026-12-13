@@ -2,7 +2,7 @@
 
 # --- profiles ---------------------------------------------------------------------------------------------------
 pname_ok() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ && $1 != *..* ]]; }
-key() { sed -n "s/^$2=//p" "$1" | tail -1; }                     # key <file> <key>
+key() { sed -n "s/^$2=//p" "$1" | tail -1 | tr -d '\r' | sed 's/[[:space:]]*$//'; }   # key <file> <key> (CRLF, trailing blanks dropped)
 pfile() {  # the profile's file; the base needs none (it owns no paths), so it may be /dev/null
   pname_ok "$1" || die "'$1' is not a profile name"
   if [ -f "$PROFILES/$1" ]; then echo "$PROFILES/$1"
@@ -37,7 +37,7 @@ root_find() {  # root_find <file>: work out the profile's root into ROOTS[<resol
   if [ -n "$r" ]; then
     case $r in "~/"*) r=$HOME/${r#"~/"} ;; /*) ;; *) r=$d/$r ;; esac
   else
-    r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null) || r=$d
+    r=$(env -u GIT_DIR -u GIT_WORK_TREE git -C "$d" rev-parse --show-toplevel 2>/dev/null) || r=$d
     [ -n "$r" ] || r=$d
   fi
   ROOTS[$f]=$(realpath -m -- "$r")
@@ -86,7 +86,7 @@ all_roots() {  # every installed profile's root, sorted, one per line
   [ ${#ROOTS_ALL[@]} -eq 0 ] || printf '%s\n' "${ROOTS_ALL[@]}" | LC_ALL=C sort -u
 }
 add_profile() {  # add_profile <file|folder> [name]: check a profile and link it into $PROFILES
-  local src=$1 name=${2:-} f cands=() why tmp
+  local src=$1 name=${2:-} f cands=() why old lost
   if [ -d "$src" ]; then
     if [ -f "$src/kigae.profile" ]; then f=$src/kigae.profile
     else
@@ -111,11 +111,24 @@ add_profile() {  # add_profile <file|folder> [name]: check a profile and link it
   fi
   why=$(key_problems "$f" | head -1); [ -z "$why" ] || die "$f: $why"
   mkdir -p "$PROFILES" || die "can't create $PROFILES"
-  tmp=$(mktemp -u "$PROFILES/.$name.XXXXXX")
-  if ! { ln -sT -- "$f" "$tmp" && mv -T -- "$tmp" "$PROFILES/$name"; }; then rm -f -- "$tmp"; die "can't link $PROFILES/$name"; fi
+  lock   # one kigae run at a time: no other add, and no switch reading the profiles, while the link appears
+  old=$(all_dests)
+  ln -sT -- "$f" "$PROFILES/$name" || die "can't link $PROFILES/$name (a profile of that name appeared meanwhile?)"
   load_roots   # the roots were read before this link existed: read them again, so the new root counts in the overlap checks
   if ! ( validate "$name" ); then rm -f -- "$PROFILES/$name"; die "not added: $name doesn't pass the checks (above)"; fi
+  lost=$(LC_ALL=C comm -23 <(printf '%s\n' "$old") <(all_dests) | grep -v '^$' || true)
+  if [ -n "$lost" ]; then   # its root covers another profile's paths: they would become invalid, and drop out of backups
+    rm -f -- "$PROFILES/$name"
+    die "not added: $name's root $(tl "$(root_of "$f")") would make $(owners_of "$lost")'s paths invalid ($(tr '\n' ' ' <<<"$lost" | sed 's/ $//'))"
+  fi
   echo "added $name: $(tl "$f") (root $(tl "$(root_of "$f")"))"
+}
+owners_of() {  # owners_of <dests>: the installed profiles that list any of these paths, comma-separated
+  local f d
+  for f in "$PROFILES"/*; do
+    pname_ok "${f##*/}" && [ -f "$f" ] || continue
+    for d in $1; do entries "$f" | cut -f1 | grep -qxF -- "$d" && { echo "${f##*/}"; break; }; done
+  done | paste -sd, - | sed 's/,/, /g'
 }
 remove_profile() {  # remove_profile <name>: drop the link (never the file), not while it is active
   local p=$1 target
@@ -133,15 +146,19 @@ remove_profile() {  # remove_profile <name>: drop the link (never the file), not
 }
 hypr_last() { awk -F'\t' '$1 == ".config/hypr" { h = $0; next } { print } END { if (h) print h }'; }  # Hyprland reloads on every change it sees there
 
-dest_problem() {  # dest_problem <dest>: says why <dest> can't be a profile path (nothing when it can)
-  local d=$1 r
+dest_problem() {  # dest_problem <dest> [noroots]: says why <dest> can't be a profile path (nothing when it can)
+  # noroots: only its shape and kigae's own folders and files, not the installed profiles' roots (restore-backup)
+  local d=$1 r rs=()
   case $d in */|*//*|*$'\t'*|*$'\n'*) echo "'$d' is not a clean relative path"; return ;; esac
   [[ $d == .config/?* || $d == .local/share/?* ]] || { echo "'$d' is not under .config/ or .local/share/"; return; }
   case /$d/ in */../*|*/./*) echo "'$d' has a . or .. part"; return ;; esac
-  [ -n "$ROOTS_READY" ] || load_roots
-  [ -z "$ROOTS_ERR" ] || { echo "$ROOTS_ERR"; return; }
-  for r in "$(realpath -m -- "$S")" "$(realpath -m -- "$CONFD")" "$(realpath -m -- "$KIGAE_HOME")" "$(realpath -m -- "$K")" \
-      ${ROOTS_ALL[@]+"${ROOTS_ALL[@]}"}; do
+  for r in "$S" "$CONFD" "$KIGAE_HOME" "${KIGAE_OWN[@]}"; do rs+=("$(realpath -m -- "$r")"); done
+  if [ -z "${2:-}" ]; then
+    [ -n "$ROOTS_READY" ] || load_roots
+    [ -z "$ROOTS_ERR" ] || { echo "$ROOTS_ERR"; return; }
+    rs+=(${ROOTS_ALL[@]+"${ROOTS_ALL[@]}"})
+  fi
+  for r in "${rs[@]}"; do
     overlaps "$H/$d" "$r" && { echo "'$d' overlaps $r"; return; }
   done
   return 0
@@ -208,8 +225,11 @@ sandbox() {  # sandbox <profile> <dir>: a throwaway $HOME holding the profile's 
 }
 
 preflight() {  # preflight <profile>: refuse before touching anything (DRY: create nothing either)
-  local p=$1 f dest src c abs why missing="" sb out root
+  local p=$1 f dest src c abs why missing="" sb out root rc
   f=$(pfile "$p") || exit 1
+  # The way back to the base is never refused: it owns no paths (load_config makes sure), so there is nothing to
+  # check, and a typo in its own file must not keep you on another profile.
+  [ "$p" = "$BASE" ] && return 0
   validate "$p"
   for c in $(key "$f" requires); do command -v "$c" >/dev/null || missing+=" $c"; done
   [ -z "$missing" ] || die "$p needs:$missing (try: kigae install $p)"
@@ -223,7 +243,6 @@ preflight() {  # preflight <profile>: refuse before touching anything (DRY: crea
     fi
   done < <(entries "$f")
   [ -n "${KIGAE_NO_CHECKS:-}" ] && return 0
-  [ "$p" = "$BASE" ] && return 0   # the way back to the base is never blocked by the checks below
   out=$(secrets_problem); [ -z "$out" ] || die "not switching while $out"
   # The profile's Hyprland config must parse, read through its links in a throwaway $HOME.
   sb=$(mktemp -d)
@@ -234,10 +253,16 @@ preflight() {  # preflight <profile>: refuse before touching anything (DRY: crea
     grep -q '^config ok' <<<"$out" || { echo "$out" | tail -5 >&2; die "$p: its Hyprland config doesn't load"; }
   else rm -rf "$sb"; fi
   # check=<command> lines: each must exit 0 (e.g. the profile's shell starts with the installed Quickshell). They run
-  # from the profile's root, with KIGAE_ROOT set to it.
+  # from the profile's root, with KIGAE_ROOT set to it, and each gets $KIGAE_CHECK_TIMEOUT s (30): between two Hyprland
+  # runs there is no compositor, and a check waiting for one must not keep the next Hyprland from starting.
   root=$(root_of "$f")
   while IFS= read -r c; do
     [ -n "$c" ] || continue
-    out=$(cd "$root" && KIGAE_ROOT=$root KIGAE_HOME=$KIGAE_HOME sh -c "$c" 2>&1 9>&-) || { echo "$out" | tail -5 >&2; die "$p: check failed: $c"; }
+    out=$(cd "$root" && KIGAE_ROOT=$root KIGAE_HOME=$KIGAE_HOME \
+      timeout -k 5 "${KIGAE_CHECK_TIMEOUT:-30}" sh -c "$c" 2>&1 9>&-) || {
+      rc=$?; echo "$out" | tail -5 >&2
+      [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ] && die "$p: check timed out after ${KIGAE_CHECK_TIMEOUT:-30} s: $c"
+      die "$p: check failed: $c"
+    }
   done < <(sed -n 's/^check=//p' "$f")
 }

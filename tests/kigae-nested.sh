@@ -62,7 +62,7 @@ mkdir -p "$SB/home" "$SB/r" "$SB/stub"; chmod 700 "$SB/r"
 case $WAYLAND_DISPLAY in /*) echo "$WAYLAND_DISPLAY" ;; *) echo "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ;; esac > "$SB/parent-wayland"
 echo "$PATH" > "$SB/path"
 echo "${QS_UPSTREAM:-$HOME/.local/opt/quickshell-upstream}" > "$SB/qs-upstream"   # the private Quickshell lives in the real home
-echo "${KIGAE_HOME:-$HOME/.local/share/kigae}" > "$SB/kigae-home"   # fetched sources, which the links may point into
+echo "${KIGAE_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/kigae/sources}" > "$SB/kigae-home"   # fetched sources, which the links may point into
 nested=""   # the nested instance's signature, once it is up: cleanup only ever talks to that one
 cleanup() {
   [ -n "$nested" ] && HYPRLAND_INSTANCE_SIGNATURE=$nested XDG_RUNTIME_DIR=$SB/r timeout 3 hyprctl dispatch 'hl.dsp.exit()' >/dev/null 2>&1
