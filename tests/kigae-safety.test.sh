@@ -307,7 +307,7 @@ check '[ -d "$st/.config/fish/empty" ] && [ -f "$st/.config/fish/config.fish" ]'
 
 # stop= patterns never end dots itself (a pattern matching its own command line used to kill the switch half way)
 fresh
-printf '%s\n' 'stop=bin/kigae switch''.config/foot $DOTS_HOME/alpha/foot' > "$T/profiles/selfstop"
+printf '%s\n' 'stop=bin/kigae switch' '.config/foot $DOTS_HOME/alpha/foot' > "$T/profiles/selfstop"
 dots switch selfstop --now >/dev/null 2>&1
 dots switch yomichi --now >/dev/null 2>&1; rc=$?
 check '[ $rc -eq 0 ] && back_to_base' "a stop= pattern matching dots' own command line doesn't kill the switch"
