@@ -55,7 +55,7 @@ Renames:
 | `dots`, `yomichi-session` | `kigae`, `kigae-session` |
 | `~/.local/state/yomichi/dots` | `${XDG_STATE_HOME:-~/.local/state}/kigae` |
 | `~/.config/dots/config` | `${XDG_CONFIG_HOME:-~/.config}/kigae/config` |
-| `$DOTS_HOME` (`~/.local/share/dots`) | `$KIGAE_HOME` (`~/.local/share/kigae`) |
+| `$DOTS_HOME` (`~/.local/share/dots`) | `$KIGAE_HOME` (`${XDG_DATA_HOME:-~/.local/share}/kigae/sources`) |
 | `YOMICHI_SESSION` | `KIGAE_SESSION` |
 | `$YOMICHI` in profiles | gone: sources are relative to the profile's root (§2) |
 | every `DOTS_*` variable (`DOTS_YES`, `DOTS_FAULT`, `DOTS_TRACE`, …) | `KIGAE_*` |
@@ -85,14 +85,20 @@ also works, for profiles that have no repo).
   absolute form and no other variable is accepted. Whatever a source resolves to (after following links) must be
   inside the root or `$KIGAE_HOME`, else the profile is refused, as today.
 - Path validation is unchanged except "the repo" becomes "any installed profile's root": a profile path may not
-  overlap its own root, another profile's root, `$KIGAE_HOME`, kigae's state or its config.
+  overlap its own root, another profile's root, `$KIGAE_HOME`, kigae's state or its config, or kigae itself: a
+  checkout as a whole (it has `.git`), an install only its own files (`$PREFIX/bin/kigae`, `bin/kigae-session`,
+  `lib/kigae`, `share/kigae`), since `PREFIX=~/.local` holds `~/.local/share`.
+- `kigae add` takes the lock, creates the link with `ln -sT` (never over a name that appeared meanwhile), and
+  refuses a profile whose root would make another installed profile's paths invalid. `restore-backup` checks a
+  manifest's paths by their shape and kigae's own folders only, not today's roots.
 
 **Format:** today's `key=value` lines plus `<path under $HOME>  <source>` lines, with three changes:
 - Keys: `name`, `requires`, `ready`, `check`, `stop`, `root`, `install`. **Any other key is an error** naming the
   line, so a typo can't pass silently.
 - `install=<script>` (relative to the root) replaces the `profiles/<name>.install` file next to the profile;
   `kigae install <p> [args]` runs it.
-- `check=` lines and the install script run from the root as the working folder.
+- `check=` lines and the install script run from the root as the working folder. Each `check=` line gets
+  `$KIGAE_CHECK_TIMEOUT` seconds (30); between two Hyprland runs there is no compositor to wait for.
 
 **The base** stays "your own setup": it owns no paths. It may have a profile file (pathless, for its `ready=` and
 title), as tsukiyo's will, or none (`home`).
@@ -104,9 +110,11 @@ expected owner's process name). `kigae secrets [--fix]` stays as a command. The 
 
 ## 3. Session and login
 - `bin/kigae-session` is today's loop with the new names: repair before every start, apply a pending switch, fall
-  back to the base after a quick crash right after a switch, give up after three instant exits.
-- `share/kigae/session/user-session.sh` is the hook a login screen should run: `kigae-session`, and plain
-  `start-hyprland` if it is missing or fails within 5 s. The README shows it for greetd (one word on purpose: greetd
+  back to the base after a quick crash right after a switch, give up after three instant exits. Every kigae call it
+  makes runs under `timeout -k 30 900` (`KIGAE_STEP_TIMEOUT`, `KIGAE_STEP_KILL`), so Hyprland always starts.
+- `share/kigae/session/user-session.sh` is the hook a login screen should run: `~/.local/bin/kigae-session`
+  (`make install` rewrites that to `$PREFIX/bin`), else the one on `PATH`, and plain `start-hyprland` if there is
+  none or it fails within 5 s. The README shows it for greetd (one word on purpose: greetd
   0.10 joins the command with spaces), the `.desktop` entry for other display managers (installing it into
   `/usr/share/wayland-sessions/` needs root once; the README prints the line), and running `kigae-session` from a
   tty.

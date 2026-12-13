@@ -19,14 +19,15 @@ See `kigae --help` for every command (`list`, `status`, `check`, `verify`, `repa
 
 ## Install
 
-Needs bash, flock, tar, find, sha256sum and jq. `bubblewrap` is needed to run the tests, and `qs` (Quickshell) is
-optional: it draws the "Switching to ..." overlay (without it, a switch is silent).
+Needs bash, coreutils (`timeout` included), flock, tar, find and sha256sum. Optional: `qs` (Quickshell) draws the
+"Switching to ..." overlay (without it, a switch is silent), and `jq` lets the windows slide off before it.
+`bubblewrap` is needed to run the tests.
 
 ```sh
 git clone https://github.com/Izuulo/kigae
 cd kigae
 make link                      # symlinks kigae and kigae-session into ~/.local/bin
-# or: make install PREFIX=/usr/local   # copies bin/, lib/ and share/ into $PREFIX
+# or: make install              # copies bin/, lib/ and share/ into PREFIX (default ~/.local)
 ```
 
 `make link` is for working on kigae: it also turns on the repo's pre-commit hook (`git config core.hooksPath
@@ -50,19 +51,28 @@ own setup (default `home`, shown as "Your setup").
 
 `kigae switch` restarts Hyprland without logging out, and that needs something that runs Hyprland in a loop:
 `kigae-session`. Your login screen starts it instead of `start-hyprland`. It repairs an interrupted switch before
-every start, applies a pending switch when Hyprland exits, goes back to your own setup if Hyprland exits non-zero, or within 5 s of starting
-(`KIGAE_QUICK`), within 20 s (`KIGAE_CRASH_WINDOW`) of a switch that `kigae confirm` hasn't yet confirmed, and gives up (back to the login screen) after three instant exits in a row.
+every start and applies a pending switch when Hyprland exits. It goes back to your own setup when Hyprland exits
+non-zero or within 5 s of starting (`KIGAE_QUICK`), within 20 s (`KIGAE_CRASH_WINDOW`) of a switch that
+`kigae confirm` hasn't confirmed yet, and gives up (back to the login screen) after three instant exits in a row.
+Each kigae call it makes has a time limit (15 min, `KIGAE_STEP_TIMEOUT`), and each `check=` line one of its own
+(30 s, `KIGAE_CHECK_TIMEOUT`), so Hyprland always starts.
 
 - **greetd:** copy `share/kigae/session/user-session.sh` somewhere the greeter can run it and use that path as the
-  session command. It runs `~/.local/bin/kigae-session`, and plain `start-hyprland` when that is missing or fails
-  within 5 seconds, so a broken loop can't lock you out. Keep the command one word: greetd 0.10 joins it with spaces
-  before handing it to `sh`, so `sh -c '...'` falls apart. (If you installed with another `PREFIX`, edit the `S=`
-  line to point at your `kigae-session`.)
+  session command. It runs `~/.local/bin/kigae-session` (`make install` points it at `$PREFIX/bin` instead), else
+  the `kigae-session` on `PATH`, and plain `start-hyprland` when there is none or it fails within 5 seconds, so a
+  broken loop can't lock you out. Keep the command one word: greetd 0.10 joins it with spaces before handing it to
+  `sh`, so `sh -c '...'` falls apart.
 - **Other display managers:** install the session entry once (needs root):
   `sudo install -m644 share/kigae/session/kigae-hyprland.desktop /usr/share/wayland-sessions/`
   and pick "Hyprland (kigae)" at the login screen. It runs `kigae-session`, which must be on the `PATH` the login
-  screen uses.
+  screen uses. This entry has no fallback of its own: if the loop is broken, pick the plain "Hyprland" entry.
 - **From a tty:** run `kigae-session` instead of `start-hyprland`.
+
+**If a desktop keeps failing.** The loop only goes back on its own right after a switch. A profile whose Hyprland
+breaks later (or one plain `start-hyprland` keeps starting, since it uses the same links) is undone from a text
+console: press Ctrl+Alt+F2 (or another free one), log in, and run `kigae switch <base> --now` (`kigae list --names`
+prints the base first). It needs no compositor: it puts your own setup back and only skips the Hyprland reload. Then
+log out of the console and log in at the login screen again.
 
 Without the loop, `kigae switch <name>` refuses. `kigae switch <name> --relogin` applies the switch now and logs you
 out; log back in to land on the new desktop. `kigae switch <name> --now` only relinks the configs and reloads
@@ -87,8 +97,8 @@ kigae which <name>                      # the profile's file and its root, tab-s
 **Root.** The folder a profile's sources must stay inside: the git toplevel of the profile file (after following the
 link), or the file's folder when it isn't in a git repo. `root=<path>` (relative to the file, or `~/...`) overrides
 it. A source is relative to the root, or starts with `$KIGAE_HOME/` for files fetched elsewhere (`$KIGAE_HOME`
-defaults to `~/.local/share/kigae`). Whatever a source resolves to, after following links, must be inside the root
-or `$KIGAE_HOME`.
+defaults to `~/.local/share/kigae/sources`). Whatever a source resolves to, after following links, must be inside
+the root or `$KIGAE_HOME`.
 
 **Format.** `key=value` lines, then `<path under your home>  <source>` lines. Any other key is an error that names
 the line, so a typo can't pass silently.
@@ -97,10 +107,10 @@ the line, so a typo can't pass silently.
 |---|---|
 | `name` | the title shown in the overlay and in `kigae list` |
 | `requires` | commands that must exist before a switch (`kigae check` says which are missing) |
-| `ready` | regex for the layer-shell namespace that shows the desktop is up; the overlay waits for it, then confirms the switch (if it doesn't show in 20 s, kigae goes back to your setup) |
-| `stop` | an app that outlives Hyprland and belongs only to this desktop; ended when you leave it (`pgrep -f` pattern, at least 6 characters) |
-| `check` | a command that must succeed before switching here; runs from the root. May repeat |
-| `install` | a script, relative to the root, that fetches what the desktop needs; `kigae install <name> [args]` runs it from the root |
+| `ready` | regex for the layer-shell namespace that shows the desktop is up; the overlay waits 20 s for it |
+| `stop` | `pgrep -f` pattern (6+ characters) for this desktop's apps that outlive Hyprland; ended when you leave |
+| `check` | a command that must succeed before switching here; runs from the root, 30 s at most. May repeat |
+| `install` | a script, relative to the root, that fetches what the desktop needs (`kigae install <name> [args]`) |
 | `root` | override of the root, see above |
 
 `examples/minimal/kigae.profile`, with every key explained (`root=.` is there because the example sits inside
@@ -115,9 +125,13 @@ ready=^waybar$
 .config/hypr     hypr
 ```
 
+When `ready=` shows up the overlay confirms the switch; when it doesn't, kigae goes back to your setup. `install=`
+runs from the root too.
+
 Paths must be under `~/.config/` or `~/.local/share/`, must not contain `..`, must not overlap each other, kigae's
-state or config, kigae itself, `$KIGAE_HOME` or any installed profile's root, and are never written through a
-symlinked folder.
+state or config, kigae itself (a checkout as a whole; an install only its own `bin/kigae*`, `lib/kigae` and
+`share/kigae`), `$KIGAE_HOME` or any installed profile's root, and are never written through a symlinked folder.
+`kigae add` refuses a profile whose root would cover another profile's paths.
 
 **Example: a base and a profile.** One real arrangement: the base is a Caelestia-based desktop that its own installer
 links into `~/.config`, so kigae's base for it is a profile with no paths (just a `ready=` and a title). A second
@@ -166,8 +180,8 @@ and recovery always lands on the base.
 - **Checks.** Every switch first runs `kigae check <profile>`: `requires=` commands exist, the profile's Hyprland
   config parses in a throwaway `$HOME`, and every `check=` line passes. A refused switch changes nothing. After the
   switch the overlay waits for the `ready=` layer; if it doesn't show up in 20 s, kigae goes back to your setup after
-  10 s (Esc stays). Hyprland exiting within 5 s of a switch also goes back, and three instant exits in a row end
-  the loop instead of spinning.
+  10 s (Esc stays). Hyprland exiting non-zero or within 5 s of starting, within 20 s of a switch that isn't
+  confirmed yet, also goes back, and three instant exits in a row end the loop instead of spinning (see Login).
 - **`stop=`.** Apps a profile starts that outlive Hyprland are ended when you leave that profile.
 - **Saved logins gate (opt-in).** With `secrets=<owner>` in `~/.config/kigae/config` (for example
   `secrets=ksecretd`), a switch is refused while anything else than that process, or nothing, serves
@@ -192,9 +206,10 @@ tests/kigae-safe.sh --nested     # also starts each profile's whole Hyprland as 
   (read-only), `/tmp` and `/run/user` are fresh (no session bus, no Hyprland socket), PID, IPC, network and UTS
   namespaces are their own (`kill` and `pkill` only see the test's own processes), and hyprctl, notify-send, qs,
   systemd-run and busctl are stubs. The safety suite compares full snapshots of a realistic fake home (modes, links,
-  contents) and makes every step of a switch fail, get SIGTERM and get SIGKILL in turn (`KIGAE_FAULT=fail@N|term@N|kill@N`),
-  checking the home ends up byte-identical. It also checks that the plan equals the steps carried out
-  (`KIGAE_TRACE=<file>`), that a dry run changes nothing, and that a backup restores the fake home byte for byte.
+  contents) and makes every step of a switch fail, get SIGTERM and get SIGKILL in turn
+  (`KIGAE_FAULT=fail@N|term@N|kill@N`), checking the home ends up byte-identical. It also checks that the plan
+  equals the steps carried out (`KIGAE_TRACE=<file>`), that a dry run changes nothing, and that a backup restores
+  the fake home byte for byte.
 - **`tests/kigae-safe.sh`** is the one to run before a real switch. Anything that has to *read* the real home (your
   profiles' `kigae check`, the nested tier) runs under `tests/lib/overlay.sh`: bubblewrap with a throwaway overlay
   over `$HOME`, so every write lands in an invisible tmpfs and vanishes. A fingerprint of your live setup is taken
