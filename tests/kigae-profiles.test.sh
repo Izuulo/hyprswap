@@ -205,6 +205,15 @@ check '[ "$(readlink "$HOME/.local/share/extra")" = "$HOME/.local/share/kigae/so
 fresh; kigae add "$T/desk" >/dev/null 2>&1
 out=$(kigae list); check 'grep -q "desk .*Desk .*$T/desk" <<<"$out"' "list shows each profile's root"
 
+# ls: name with its shell (shell= wins, else caelestia/noctalia from ready=/requires=), * = current
+fresh; printf 'ready=^noctalia-bar-\n.config/foot   config/foot\n' > "$T/desk/kigae.profile"; link_profile
+out=$(kigae ls); check '[ "$out" = "$(printf "* home\n  desk (noctalia)")" ]' "ls shows the shell from ready="
+printf 'shell=quickshell\nready=^caelestia-\n.config/foot   config/foot\n' > "$T/desk/kigae.profile"
+check 'grep -qx "  desk (quickshell)" <<<"$(kigae ls)"' "ls: shell= wins over ready="
+printf '.config/foot   config/foot\n' > "$T/desk/kigae.profile"
+check 'grep -qx "  desk" <<<"$(kigae ls)"' "ls: no shell, no brackets"
+kigae ls extra >/dev/null 2>&1; check '[ $? -ne 0 ]' "ls takes no arguments"
+
 # the example profile in this checkout is addable in place and passes its checks (the checkout is read-only here, which
 # is fine: add only links it into the home)
 fresh; out=$(kigae add "$K/examples/minimal" --as minimal 2>&1); rc=$?

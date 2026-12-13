@@ -3,6 +3,7 @@
 #   kigae init [--base <name>]        first run: write ~/.config/kigae/config, take a manifest and a backup of
 #                                     every path the profiles can take over (your setup as it is now)
 #   kigae list [--names]              profiles with their roots, * = current (--names: just the names, base first)
+#   kigae ls                          short list: each profile with its shell in (), e.g. "tsukiyo (caelestia)"
 #   kigae add <file|folder> [--as <name>]  check a profile and link it into ~/.config/kigae/profiles/ (a folder:
 #                                     its kigae.profile, or the only kigae/*.profile; the name is the root's folder)
 #   kigae remove <name>               drop that link (the profile's file stays), not while it is active
@@ -72,7 +73,7 @@ DRIFT="" LOCKED="" FAULT_N=0 H="" DRY="" OUTCOME=""
 declare -A VIEW=()
 declare -A ROOTS=()                 # root_of's cache: profile file (resolved) -> its root
 ROOTS_ALL=() ROOTS_READY="" ROOTS_ERR=""   # every installed profile's root (load_roots fills them in the main shell)
-KEYS=" name requires ready check stop root install "   # the keys a profile may set (key_problems)
+KEYS=" name requires ready check stop root install shell "   # the keys a profile may set (key_problems)
 declare -A CLEANED=()                                # view_empty's cache
 MIG_MARK=migrating-from-dots MIGRATED=""             # moving dots' state (lib/kigae/migrate.sh)
 MIG_COPIES=()
@@ -109,6 +110,15 @@ case $cmd in
       [ "$p" = "$(current)" ] && m='*' || m=' '
       printf '%s %-12s %-24s %s\n' "$m" "$p" "$(title "$p")" "$(tl "$(root_of "$f")")"
     done ;;
+  ls)
+    [ $# -eq 0 ] || die "usage: kigae ls"
+    cur=$(current)
+    { [ -f "$PROFILES/$BASE" ] || echo "$BASE"; for f in "$PROFILES"/*; do p=${f##*/}; pname_ok "$p" && [ -f "$f" ] && echo "$p"; done; } |
+      while read -r p; do
+        [ "$p" = "$cur" ] && m='*' || m=' '
+        sh=$(shell_of "$p")
+        printf '%s %s%s\n' "$m" "$p" "${sh:+ ($sh)}"
+      done ;;
   add)
     [ $# -ge 1 ] || die "usage: kigae add <file|folder> [--as <name>]"
     s=$1; shift; n=""

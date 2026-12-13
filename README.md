@@ -88,6 +88,7 @@ kigae add <file|folder> [--as <name>]   # check the profile, then link it in. A 
                                         # only kigae/*.profile.
 kigae remove <name>                     # drop the link (the profile's file stays); refused while it is active
 kigae list [--names]                    # profiles with their roots, * = current (--names: just the names)
+kigae ls                                # short list, each with its shell: * noctalia (noctalia)
 kigae which <name>                      # the profile's file and its root, tab-separated
 ```
 
@@ -112,6 +113,7 @@ the line, so a typo can't pass silently.
 | `check` | a command that must succeed before switching here; runs from the root, 30 s at most. May repeat |
 | `install` | a script, relative to the root, that fetches what the desktop needs (`kigae install <name> [args]`) |
 | `root` | override of the root, see above |
+| `shell` | the desktop shell `kigae ls` shows in brackets; without it, `caelestia` or `noctalia` when `ready`/`requires` names one |
 
 `examples/minimal/kigae.profile`, with every key explained (`root=.` is there because the example sits inside
 kigae's own checkout; drop it when the file is at the top of its own repo):
