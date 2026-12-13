@@ -84,7 +84,7 @@ fi
 for p in $names; do
   [ "$p" = "$base" ] && continue
   step "kigae check $p (Hyprland config + check= lines, headless, in the overlay)"
-  overlay_kigae check "$p" || rc=1
+  KIGAE_SECRETS_OWNER=$owner overlay_kigae check "$p" || rc=1   # the overlay has no session bus: the owner found above
 done
 
 while IFS= read -r c; do
