@@ -9,7 +9,7 @@
 #     --exec CMD   afterwards run CMD (sh) against the nested instance and check the monitors again
 #
 # Isolation: the nested Hyprland runs with
-#   - HOME = a throwaway home holding the profile's links (`dots sandbox`), plus yomichi's base links for `yomichi`
+#   - HOME = a throwaway home: the live base's links (copied as links), then the profile's links over them
 #   - its own XDG_RUNTIME_DIR (so its instance, qs instances and sockets live in the sandbox, and systemctl --user
 #     can't find the user manager), its own session bus (dbus-run-session), env -i (nothing inherited but PATH/LANG)
 #   - stub pkill/killall/systemctl/notify-send first on PATH (scripts like bar.sh `pkill -x waybar`)
@@ -54,15 +54,24 @@ pass=0; fail=0
 ok()  { echo "  ok    $*"; pass=$((pass + 1)); }
 bad() { echo "  FAIL  $*"; fail=$((fail + 1)); }
 
-# The profile's links; yomichi owns none, so give it what install.sh links for a session (hypr, quickshell, bar choice).
-"$Y/bin/dots" sandbox "$p" "$SB/home" || { echo "dots sandbox failed" >&2; exit 1; }
-mkdir -p "$SB/home/.local/bin"
-for f in "$Y"/bin/*; do [ -f "$f" ] && [ -x "$f" ] && ln -s "$f" "$SB/home/.local/bin/"; done   # as install.sh links them
-if [ ! -e "$SB/home/.config/hypr" ]; then
-  mkdir -p "$SB/home/.config"
-  ln -s "$Y/config/hypr" "$SB/home/.config/hypr"
-  ln -s "$HOME/.config/quickshell" "$SB/home/.config/quickshell"
-  [ -d "$HOME/.config/menubar" ] && cp -r "$HOME/.config/menubar" "$SB/home/.config/menubar"
+# The home: the base as it is live (its links, copied as links: the base owns no paths in dots, it is whatever its
+# own installer linked), then the profile's links over it, as a real switch would leave them.
+base=$("$Y/bin/dots" status --base) || { echo "dots status failed" >&2; exit 1; }
+[ "$("$Y/bin/dots" status --name)" = "$base" ] || { echo "the live desktop isn't on the base ($base); switch back first" >&2; exit 2; }
+mkdir -p "$SB/home/.config" "$SB/home/.local/bin"
+for d in "$HOME/.config" "$HOME/.config/quickshell" "$HOME/.config/caelestia" "$HOME/.local/bin"; do
+  [ -d "$d" ] || continue
+  rel=${d#"$HOME"/}; mkdir -p "$SB/home/$rel"
+  find "$d" -mindepth 1 -maxdepth 1 -type l -exec cp -P -t "$SB/home/$rel" {} +
+done
+[ -d "$HOME/.config/menubar" ] && cp -r "$HOME/.config/menubar" "$SB/home/.config/menubar"   # the bar's settings
+[ -f "$HOME/.config/dots/config" ] && mkdir -p "$SB/home/.config/dots" && cp "$HOME/.config/dots/config" "$SB/home/.config/dots/"
+if [ "$p" != "$base" ]; then
+  mkdir -p "$SB/prof"
+  "$Y/bin/dots" sandbox "$p" "$SB/prof" || { echo "dots sandbox failed" >&2; exit 1; }
+  (cd "$SB/prof" && find . -type l) | while read -r l; do
+    l=${l#./}; mkdir -p "$(dirname "$SB/home/$l")"; ln -sfn "$(readlink "$SB/prof/$l")" "$SB/home/$l"
+  done
 fi
 
 for c in pkill killall systemctl notify-send; do   # never reach real processes or the real user manager
@@ -171,8 +180,8 @@ if [ -n "$ready" ]; then
   [ -n "$found" ] && ok "ready layer '$found' (matches $ready)" || bad "no layer matching '$ready' after ${T}s"
 fi
 
-# Key binds that run a script by absolute path: the script must exist in this profile (e.g. yomichi's scripts
-# reached through ~/.config/caelestia/yomichi-hypr under Caelestia, not Caelestia's ~/.config/hypr)
+# Key binds that run a script by absolute path: the script must exist in this profile (a bind into the other
+# desktop's ~/.config/hypr breaks as soon as that folder is relinked)
 missing=$(grep -o '^/[^ ]*' "$SB/binds.log" 2>/dev/null | sort -u | while read -r f; do [ -e "$f" ] || echo "$f"; done)
 nb=$(sort -u "$SB/binds.log" 2>/dev/null | wc -l)
 [ -z "$missing" ] && ok "$nb bind commands, every script they name exists" || bad "binds run missing scripts: $(echo $missing)"

@@ -8,7 +8,8 @@
 #                                     (needs the yomichi-session loop, which the greeter starts; refused without it)
 #   dots switch <profile> --relogin   apply now and log out; log back in to land in it
 #   dots switch <profile> --now       only relink the configs and reload Hyprland, no overlay, no restart
-#                                     (for repairs: the old profile's apps keep running)
+#                                     (for repairs: the old profile's apps keep running, and may write into the
+#                                     new profile's folders, e.g. Caelestia's scheme into ~/.config/hypr/scheme)
 #   dots switch <profile> --dry-run   say what the switch would do, change nothing (non-zero: it would be refused)
 #                                     From a terminal, a switch shows this plan and asks first; --yes skips that.
 #   dots plan <profile> [--raw]       the same plan (--raw: one tab-separated line per step)
@@ -16,6 +17,8 @@
 #   dots verify                       on your setup: list what differs from the latest manifest
 #   dots restore-backup <file> [--yes]  last resort: put the paths in a backup back (shows them and asks first)
 #   dots repair                       finish undoing a switch that was interrupted or failed half way (back to the base)
+#   dots forget <profile> [--yes]     stop tracking a profile whose paths something else has relinked since
+#                                     (changes nothing on disk; the stash and the old record are kept)
 #   dots confirm                      the new profile came up: stop treating the switch as tentative
 #   dots secrets [--fix]              who serves saved logins (must be KWallet's ksecretd); --fix hands it back
 #   dots install <profile> [args]     fetch what a profile needs (runs profiles/<name>.install [args];
@@ -26,7 +29,7 @@
 # A profile is a file in config/dots/profiles/: key=value lines (name, requires, ready, check, stop) and
 # "<path under $HOME>  <source>" lines. The base is your own setup: it owns no paths, switching to it undoes the
 # active profile, and recovery always lands on it. It is named in ~/.config/dots/config (base=<name>); without one,
-# it is `yomichi` when a profile of that name exists (installs from before `dots init`), else `home` ("Your setup").
+# it is `yomichi` when a pathless profile of that name exists (installs from before `dots init`), else `home` ("Your setup").
 # Paths must be under ~/.config/ or ~/.local/share/, must not overlap each other, dots' state or config, the repo or
 # $DOTS_HOME, and are never written through a symlinked folder; sources must be inside the repo or $DOTS_HOME.
 #
@@ -88,7 +91,9 @@ title() {
 load_config() {  # BASE from ~/.config/dots/config (base=<name>)
   local b=""
   [ -f "$CONFD/config" ] && b=$(key "$CONFD/config" base)
-  if [ -z "$b" ]; then if [ -f "$PROFILES/yomichi" ]; then b=yomichi; else b=home; fi; fi
+  if [ -z "$b" ]; then   # no config yet: yomichi when it is a pathless (base) profile, as on installs from before init
+    if [ -f "$PROFILES/yomichi" ] && [ -z "$(entries "$PROFILES/yomichi")" ]; then b=yomichi; else b=home; fi
+  fi
   pname_ok "$b" || die "base=$b in $CONFD/config is not a profile name"
   if [ -f "$PROFILES/$b" ] && [ -n "$(entries "$PROFILES/$b")" ]; then
     die "base=$b in $CONFD/config: that profile owns paths, so it can't be your own setup (fix the config)"
@@ -825,6 +830,35 @@ restore_backup() {  # restore_backup <file> <yes>
 }
 mtree_or_absent() { if exists "$H/$1"; then mtree "$1"; else printf '%s\t-\t-\t-\t-\n' "$1"; fi; }
 
+forget() {  # forget <profile> <yes>: stop tracking a profile whose paths something else (its own installer, a hand
+  # edit) has relinked since. Nothing on disk changes: every path stays as it is, stashed originals stay in the stash,
+  # and the record moves to forgotten/ so it can still be read. Switching back would only "keep" those paths anyway.
+  local p=$1 yes=$2 rec dest kind orig src cur n=0 still=0
+  pname_ok "$p" || die "'$p' is not a profile name"
+  rec=$S/applied-$p.tsv
+  [ -f "$rec" ] || die "there is no record for '$p' (dots status)"
+  echo "dots stops tracking $(title "$p"); nothing on disk changes:"
+  while IFS=$'\t' read -r dest kind orig src; do
+    [ -n "$dest" ] && [ "$kind" != mkdir ] || continue
+    n=$((n + 1)); cur=$(disk_st "$H/$dest")
+    if [ "$cur" = "link"$'\t'"$src" ]; then still=$((still + 1)); echo "  ~/$dest: still $(title "$p")'s link to $(tl "$src") (stays)"
+    else echo "  ~/$dest: now $(sed 's/\t/ to /' <<<"$cur")"; fi
+    if [ "$kind" = stash ] && exists "$orig"; then echo "    its original stays in $(tl "$orig")"; fi
+  done < "$rec"
+  [ "$still" -eq 0 ] || echo "($still path(s) still point at $(title "$p"); remove them by hand if you don't want them)"
+  if [ -z "$yes" ]; then
+    [ -t 0 ] || die "not forgetting without a terminal to ask at; add --yes to do it anyway"
+    ask "Forget the record of $(title "$p")?" || { echo "nothing changed"; exit 1; }
+  fi
+  lock
+  [ ! -e "$S/txn" ] || die "a switch is unfinished; run dots repair first"
+  [ -f "$rec" ] || die "the record for '$p' is gone (another dots run?)"
+  mkdir -p "$S/forgotten" && mv -- "$rec" "$S/forgotten/$(date +%Y%m%d-%H%M%S)-applied-$p.tsv" || die "couldn't move $rec"
+  rm -f -- "$S/just-switched" "$S/switched-at"
+  log "forgot the record of $p ($n paths; kept as they were)"
+  echo "forgot $p; now on $(title "$(current)") (the old record is in $(tl "$S/forgotten"))"
+}
+
 init() {  # init [--base <name>]
   local b="" st c ds=()
   while [ $# -gt 0 ]; do
@@ -881,7 +915,7 @@ splash() {  # splash in|out [profile]
 in_loop() {  # is a yomichi-session loop running for this login?
   [ -n "${YOMICHI_SESSION:-}" ] && return 0
   local pid; pid=$(cat "$S/session.pid" 2>/dev/null) || return 1
-  tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q yomichi-session
+  tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline" | grep -q yomichi-session
 }
 
 exit_hyprland() {
@@ -979,6 +1013,11 @@ case $cmd in
     echo "$out"
     echo "$(wc -l <<<"$out") difference(s) from the manifest $(tl "$m") (your own edits show up here too)"
     exit 1 ;;
+  forget)
+    [ $# -ge 1 ] || die "usage: dots forget <profile> [--yes]"
+    f=$1; shift; yes=""
+    for a in "$@"; do case $a in --yes|-y) yes=1 ;; *) die "unknown option $a" ;; esac; done
+    forget "$f" "$yes" ;;
   restore-backup)
     [ $# -ge 1 ] || die "usage: dots restore-backup <file> [--yes]"
     f=$1; shift; yes=""
