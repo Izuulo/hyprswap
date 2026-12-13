@@ -1394,7 +1394,11 @@ rehearsed in `in_overlay` first. Real switches and logouts are Finn's.
 ```bash
 cd ~/Documents/projects/kigae && git switch main && git pull --ff-only
 . tests/lib/overlay.sh
-in_overlay sh -c "$PWD/bin/kigae migrate && $PWD/bin/kigae status && ls -la ~/.local/state/yomichi/ && cut -f3 ~/.local/state/kigae/forgotten/*.tsv | head -3"
+# bwrap's overlay can't rename a folder from the real home (EXDEV), so give the overlay its own copy of dots' state
+# first (the same prelude overlay_kigae uses); the real rename is only exercised by the live step below.
+in_overlay sh -c 'o=$HOME/.local/state/yomichi/dots; cp -a "$o" "$o.c" && rm -rf "$o" && mv -T "$o.c" "$o" &&
+  '"$PWD"'/bin/kigae migrate && '"$PWD"'/bin/kigae status && ls -la ~/.local/state/yomichi/ && cut -f3 ~/.local/state/kigae/forgotten/*.tsv | head -3'
+
 ls -d ~/.local/state/kigae 2>&1
 ```
 
@@ -1422,7 +1426,7 @@ dropped (e.g. `.config/hypr   config/hypr`), and its comment block kept. Generat
 diff <(sed 's|\$YOMICHI/||' ~/yomichi/config/dots/profiles/yomichi) <(tail -n +3 /tmp/claude-yomichi.profile) && echo same
 ```
 
-Rehearse in the overlay: write both files, `kigae migrate`, add the config lines, then
+Rehearse in the overlay (with the same copy prelude as Step 1): write both files, `kigae migrate`, add the config lines, then
 `kigae list; kigae plan yomichi; kigae check yomichi`.
 Expected: the plan lists the same 20 paths as `dots plan yomichi`, and `check` says `yomichi: ready to switch`.
 
