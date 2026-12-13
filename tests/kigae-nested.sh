@@ -101,9 +101,14 @@ for d in "$HOME/.config" "$HOME/.config/quickshell" "$HOME/.config/caelestia" "$
   rel=${d#"$HOME"/}; mkdir -p "$SB/home/$rel"
   find "$d" -mindepth 1 -maxdepth 1 -type l -exec cp -P -t "$SB/home/$rel" {} +
 done
+# ~/.local/bin also holds plain scripts (a shim like dots -> kigae) that binds call; copy those too
+[ -d "$HOME/.local/bin" ] && find "$HOME/.local/bin" -mindepth 1 -maxdepth 1 -type f -exec cp -p -t "$SB/home/.local/bin" {} +
 [ -d "$HOME/.config/menubar" ] && cp -r "$HOME/.config/menubar" "$SB/home/.config/menubar"   # the bar's settings
 # kigae's config and profile links, so kigae run in the nested home (--exec) knows the same profiles
 [ -d "$HOME/.config/kigae" ] && [ ! -L "$HOME/.config/kigae" ] && cp -rP "$HOME/.config/kigae" "$SB/home/.config/"
+# a plain profile file's root=~/... means the real home, not this sandbox's: pin it to the real home in the copies
+[ -d "$SB/home/.config/kigae/profiles" ] && find "$SB/home/.config/kigae/profiles" -maxdepth 1 -type f \
+  -exec sed -i -e "s#^root=~/#root=$HOME/#" -e "s#^root=~\$#root=$HOME#" {} +
 if [ "$p" != "$base" ]; then
   mkdir -p "$SB/prof"
   kg sandbox "$p" "$SB/prof" || { echo "kigae sandbox failed" >&2; exit 1; }

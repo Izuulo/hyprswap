@@ -62,7 +62,8 @@ live_fp() {
   git -C "$K" diff HEAD --binary 2>/dev/null | sha256sum
   git -C "$K" status --porcelain 2>/dev/null
 }
-fp0=$(live_fp | sha256sum)
+fpd=$(mktemp -d); trap 'rm -rf "$fpd"' EXIT   # the fingerprints, kept to show what changed
+live_fp > "$fpd/before"
 
 for t in "$K"/tests/*.test.sh; do
   step "${t##*/} (sandboxed)"
@@ -118,7 +119,10 @@ if [ "${1:-}" = --nested ]; then
   done
 fi
 step "the live setup is exactly as before these tests"
-if [ "$(live_fp | sha256sum)" = "$fp0" ]; then echo "unchanged"; else echo "CHANGED: something touched the live setup"; rc=1; fi
+live_fp > "$fpd/after"
+if cmp -s "$fpd/before" "$fpd/after"; then echo "unchanged"; else
+  echo "CHANGED: something touched the live setup:"; diff "$fpd/before" "$fpd/after" | head -40; rc=1
+fi
 echo
 [ $rc -eq 0 ] && echo "all safe checks passed" || echo "some checks failed: don't switch for real yet"
 exit $rc
