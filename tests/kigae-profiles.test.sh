@@ -120,5 +120,42 @@ kigae install desk >/dev/null 2>&1; check '[ $? -ne 0 ]' "an absolute install= r
 fresh; printf 'check=[ "$(pwd)" = "$KIGAE_ROOT" ] && [ -f kigae.profile ]\n.config/foot   config/foot\n' > "$T/desk/kigae.profile"; link_profile
 check 'KIGAE_NO_CHECKS= KIGAE_SECRETS_OWNER=ksecretd kigae check desk >/dev/null 2>&1' "check= runs from the root"
 
+# --- add / remove / list ---
+fresh
+check 'kigae add "$T/desk" >/dev/null 2>&1' "add a repo folder"
+check '[ "$(readlink "$HOME/.config/kigae/profiles/desk")" = "$T/desk/kigae.profile" ]' "add links kigae.profile under the repo's name"
+check '[ "$(kigae list --names | tr "\n" " ")" = "home desk " ]' "list --names: base first, then profiles"
+kigae add "$T/desk" >/dev/null 2>&1; check '[ $? -ne 0 ]' "adding the same name twice refused"
+check 'kigae add "$T/desk/kigae.profile" --as desk2 >/dev/null 2>&1 && [ -L "$HOME/.config/kigae/profiles/desk2" ]' "add a file under another name"
+fresh; mkdir -p "$T/multi/kigae"; git -C "$T/multi" init -q; mkdir -p "$T/multi/a"
+printf '.config/a   a\n' > "$T/multi/kigae/one.profile"; printf '.config/b   a\n' > "$T/multi/kigae/two.profile"
+kigae add "$T/multi" >/dev/null 2>&1; check '[ $? -ne 0 ]' "a folder with several profiles needs a file"
+check 'kigae add "$T/multi/kigae/two.profile" >/dev/null 2>&1 && [ -L "$HOME/.config/kigae/profiles/two" ]' "kigae/<n>.profile is added as <n>"
+fresh; printf 'nmae=typo\n' > "$T/desk/kigae.profile"
+kigae add "$T/desk" >/dev/null 2>&1; check '[ $? -ne 0 ] && [ ! -e "$HOME/.config/kigae/profiles/desk" ]' "add refuses an invalid profile"
+fresh; kigae add "$T/desk" >/dev/null 2>&1; kigae switch desk --now >/dev/null 2>&1
+kigae remove desk >/dev/null 2>&1; check '[ $? -ne 0 ] && [ -L "$HOME/.config/kigae/profiles/desk" ]' "remove refused while the profile is active"
+kigae switch home --now >/dev/null 2>&1
+out=$(kigae remove desk 2>&1); check '[ ! -e "$HOME/.config/kigae/profiles/desk" ] && [ ! -L "$HOME/.config/kigae/profiles/desk" ] && [ -f "$T/desk/kigae.profile" ]' "remove drops the link, keeps the file"
+check 'grep -q "its file stays: $T/desk/kigae.profile" <<<"$out"' "remove says where the file stays"
+fresh; printf 'name=x\n' > "$HOME/.config/kigae/profiles/plain"
+kigae remove plain >/dev/null 2>&1; check '[ $? -ne 0 ] && [ -f "$HOME/.config/kigae/profiles/plain" ]' "remove never deletes a plain profile file"
+
+# add checks the new profile against every root, its own included (the roots were read before the link existed)
+fresh; mkdir -p "$HOME/.config/own/sub"; git -C "$HOME/.config/own" init -q
+printf '.config/own/x   sub\n' > "$HOME/.config/own/kigae.profile"
+out=$(kigae add "$HOME/.config/own" 2>&1); rc=$?
+check '[ $rc -ne 0 ] && [ ! -e "$HOME/.config/kigae/profiles/own" ] && [ ! -L "$HOME/.config/kigae/profiles/own" ]' "add refuses a path inside the profile's own root, and leaves no link"
+check 'grep -q "overlaps $HOME/.config/own" <<<"$out"' "add names the overlapped root"
+fresh; mkdir -p "$HOME/.config/deskrepo/x"; git -C "$HOME/.config/deskrepo" init -q
+printf '.config/foot   x\n' > "$HOME/.config/deskrepo/kigae.profile"; kigae add "$HOME/.config/deskrepo" --as inner >/dev/null 2>&1
+printf '.config/deskrepo/y   config/foot\n' > "$T/desk/kigae.profile"
+kigae add "$T/desk" >/dev/null 2>&1; check '[ $? -ne 0 ] && [ ! -L "$HOME/.config/kigae/profiles/desk" ]' "add refuses a path inside another profile's root"
+check '[ -z "$(ls -A "$HOME/.config/kigae/profiles" | grep -v "^inner$")" ]' "a refused add leaves nothing (not even a temp link) in the profiles folder"
+
+# list: the table shows each profile's root
+fresh; kigae add "$T/desk" >/dev/null 2>&1
+out=$(kigae list); check 'grep -q "desk .*Desk .*$T/desk" <<<"$out"' "list shows each profile's root"
+
 echo "profiles: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

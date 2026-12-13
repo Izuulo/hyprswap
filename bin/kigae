@@ -2,7 +2,10 @@
 # kigae: switch the whole desktop between profiles (your setup, caelestia, ...).
 #   kigae init [--base <name>]        first run: write ~/.config/kigae/config, take a manifest and a backup of
 #                                     every path the profiles can take over (your setup as it is now)
-#   kigae list                        profiles, * = current
+#   kigae list [--names]              profiles with their roots, * = current (--names: just the names, base first)
+#   kigae add <file|folder> [--as <name>]  check a profile and link it into ~/.config/kigae/profiles/ (a folder:
+#                                     its kigae.profile, or the only kigae/*.profile; the name is the root's folder)
+#   kigae remove <name>               drop that link (the profile's file stays), not while it is active
 #   kigae status [--name|--base]      current profile, what it has linked, and any unfinished switch
 #   kigae switch <profile>            "Switching to ..." overlay, then Hyprland restarts with that profile
 #                                     (needs the kigae-session loop, which the greeter starts; refused without it)
@@ -162,6 +165,52 @@ load_roots() {  # fill ROOTS_ALL (and the root_of cache) in this shell; an unrea
 all_roots() {  # every installed profile's root, sorted, one per line
   [ -n "$ROOTS_READY" ] || load_roots
   [ ${#ROOTS_ALL[@]} -eq 0 ] || printf '%s\n' "${ROOTS_ALL[@]}" | LC_ALL=C sort -u
+}
+add_profile() {  # add_profile <file|folder> [name]: check a profile and link it into $PROFILES
+  local src=$1 name=${2:-} f cands=() why tmp
+  if [ -d "$src" ]; then
+    if [ -f "$src/kigae.profile" ]; then f=$src/kigae.profile
+    else
+      mapfile -t cands < <(find "$src/kigae" -maxdepth 1 -name '*.profile' 2>/dev/null | sort)
+      [ ${#cands[@]} -eq 1 ] || die "$src has ${#cands[@]} profiles in kigae/; add one file: kigae add <file>"
+      f=${cands[0]}
+    fi
+  else f=$src; fi
+  [ -f "$f" ] || die "no profile file at $src"
+  f=$(readlink -f -- "$f")
+  if [ -z "$name" ]; then
+    case ${f##*/} in
+      kigae.profile) name=$(basename -- "$(root_of "$f")") ;;
+      *.profile) name=${f##*/}; name=${name%.profile} ;;
+      *) name=${f##*/} ;;
+    esac
+  fi
+  pname_ok "$name" || die "'$name' is not a usable profile name (letters, digits, _ . -; use --as <name>)"
+  [ "$name" != "$BASE" ] || [ -z "$(entries "$f")" ] || die "$name is your base: the base can't own paths"
+  if exists "$PROFILES/$name"; then
+    die "a profile named $name exists already ($(readlink -f -- "$PROFILES/$name")); kigae remove $name first, or use --as"
+  fi
+  why=$(key_problems "$f" | head -1); [ -z "$why" ] || die "$f: $why"
+  mkdir -p "$PROFILES" || die "can't create $PROFILES"
+  tmp=$(mktemp -u "$PROFILES/.$name.XXXXXX")
+  if ! { ln -sT -- "$f" "$tmp" && mv -T -- "$tmp" "$PROFILES/$name"; }; then rm -f -- "$tmp"; die "can't link $PROFILES/$name"; fi
+  load_roots   # the roots were read before this link existed: read them again, so the new root counts in the overlap checks
+  if ! ( validate "$name" ); then rm -f -- "$PROFILES/$name"; die "not added: $name doesn't pass the checks (above)"; fi
+  echo "added $name: $(tl "$f") (root $(tl "$(root_of "$f")"))"
+}
+remove_profile() {  # remove_profile <name>: drop the link (never the file), not while it is active
+  local p=$1 target
+  pname_ok "$p" || die "'$p' is not a profile name"
+  if [ ! -L "$PROFILES/$p" ]; then
+    [ ! -e "$PROFILES/$p" ] || die "$PROFILES/$p is a file, not a link; delete it yourself if you mean to"
+    die "no profile $p"
+  fi
+  lock
+  unfinished && die "a switch is unfinished; kigae repair first"
+  [ "$(current)" != "$p" ] || die "$p is active; switch to $BASE first"
+  target=$(readlink -f -- "$PROFILES/$p" 2>/dev/null) || target="?"
+  rm -f -- "$PROFILES/$p" || die "can't remove $PROFILES/$p"
+  echo "removed $p (its file stays: $(tl "$target"))"
 }
 hypr_last() { awk -F'\t' '$1 == ".config/hypr" { h = $0; next } { print } END { if (h) print h }'; }  # Hyprland reloads on every change it sees there
 
@@ -1004,14 +1053,36 @@ load_roots
 mkdir -p "$S" 2>/dev/null || true
 case $cmd in
   list)
+    if [ "${1:-}" = --names ]; then
+      echo "$BASE"
+      for f in "$PROFILES"/*; do
+        p=${f##*/}
+        if pname_ok "$p" && [ -f "$f" ] && [ "$p" != "$BASE" ]; then echo "$p"; fi
+      done
+      exit 0
+    fi
+    [ $# -eq 0 ] || die "usage: kigae list [--names]"
     if [ ! -f "$PROFILES/$BASE" ]; then
       [ "$BASE" = "$(current)" ] && m='*' || m=' '; printf '%s %-12s %s\n' "$m" "$BASE" "$(title "$BASE")"
     fi
     for f in "$PROFILES"/*; do
       p=${f##*/}; pname_ok "$p" && [ -f "$f" ] || continue
       [ "$p" = "$(current)" ] && m='*' || m=' '
-      printf '%s %-12s %s\n' "$m" "$p" "$(title "$p")"
+      printf '%s %-12s %-24s %s\n' "$m" "$p" "$(title "$p")" "$(tl "$(root_of "$f")")"
     done ;;
+  add)
+    [ $# -ge 1 ] || die "usage: kigae add <file|folder> [--as <name>]"
+    s=$1; shift; n=""
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --as) [ $# -ge 2 ] || die "--as needs a name"; n=$2; shift 2 ;;
+        *) die "unknown option $1" ;;
+      esac
+    done
+    add_profile "$s" "$n" ;;
+  remove)
+    [ $# -eq 1 ] || die "usage: kigae remove <name>"
+    remove_profile "$1" ;;
   status)
     case ${1:-} in --name) current; exit 0 ;; --base) echo "$BASE"; exit 0 ;; esac
     p=$(current); echo "profile: $p ($(title "$p"))"
