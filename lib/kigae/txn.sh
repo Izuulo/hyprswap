@@ -11,6 +11,9 @@ lock() {  # one kigae run at a time changes anything (a double key press, the ov
   mkdir -p "$S" && exec 9>>"$S/lock" || die "can't open $S/lock"
   flock -w "${KIGAE_LOCK_WAIT:-60}" 9 || die "another kigae run is still busy (waited ${KIGAE_LOCK_WAIT:-60} s)"
   LOCKED=1
+  # put()'s temp files that a kill mid-write left behind (harmless, as only txn and pending themselves count; holding
+  # the lock, no put of them is running now)
+  local t; for t in "$S"/txn.?????? "$S"/pending.??????; do if [ -f "$t" ] && [ ! -L "$t" ]; then rm -f -- "$t"; fi; done
 }
 unlock() { exec 9>&-; LOCKED=""; }
 

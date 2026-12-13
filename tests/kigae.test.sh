@@ -241,11 +241,22 @@ printf 'base=yomichi\r\nsecrets=ksecretd  \r\n' > "$HOME/.config/kigae/config"
 check '[ "$(kigae status --base 2>/dev/null)" = yomichi ]' "a CRLF config: base= is read without the \\r"
 check 'kigae switch other --now >/dev/null 2>&1 && kigae switch yomichi --now >/dev/null 2>&1' "a CRLF config: switching (secrets gate included) works"
 
-# If Hyprland can't be told to exit, no pending switch is left behind for the next logout
-setup
-mkdir -p "$T/failbin"; printf '#!/bin/sh\nexit 1\n' > "$T/failbin/hyprctl"; chmod +x "$T/failbin/hyprctl"
-PATH="$T/failbin:$PATH" KIGAE_SESSION=1 KIGAE_NO_EXIT= kigae switch other >/dev/null 2>&1; rc=$?
-check '[ $rc -ne 0 ] && [ ! -e "$(S)/pending" ]' "a failed exit_hyprland removes pending"
+# hyprctl's exit reports failure: what counts is whether Hyprland still answers afterwards
+fake_hyprctl() {  # fake_hyprctl <version's exit code>: dispatch always fails
+  mkdir -p "$T/failbin"
+  printf '#!/bin/sh\ncase $1 in version) exit %s ;; esac\nexit 1\n' "$1" > "$T/failbin/hyprctl"; chmod +x "$T/failbin/hyprctl"
+}
+setup; fake_hyprctl 0   # still alive: no pending left behind for the next logout
+PATH="$T/failbin:$PATH" KIGAE_SESSION=1 KIGAE_NO_EXIT= kigae switch other >/dev/null 2>"$T/err"; rc=$?
+check '[ $rc -ne 0 ] && [ ! -e "$(S)/pending" ] && grep -q "exit" "$T/err"' "exit failed and Hyprland still answers: pending removed, an error"
+setup; fake_hyprctl 1   # gone anyway (the socket closed before the reply): the switch stays pending
+PATH="$T/failbin:$PATH" KIGAE_SESSION=1 KIGAE_NO_EXIT= kigae switch other >/dev/null 2>&1
+check '[ "$(cat "$(S)/pending" 2>/dev/null)" = other ]' "exit reported failure but Hyprland is gone: pending kept"
+
+# a TERM during an atomic write leaves its temp file; the next locked run removes them
+setup; mkdir -p "$(S)"; echo x > "$(S)/txn.Ab3xYz"; echo x > "$(S)/pending.Qw9rTu"; mkdir "$(S)/pending.dirAB"
+kigae repair --quiet >/dev/null 2>&1
+check '[ ! -e "$(S)/txn.Ab3xYz" ] && [ ! -e "$(S)/pending.Qw9rTu" ] && [ -d "$(S)/pending.dirAB" ]' "the next locked run removes leftover txn/pending temp files (files only)"
 
 # The escape from a text console (README, Login): no compositor, no loop, kigae switch <base> --now still goes back
 setup

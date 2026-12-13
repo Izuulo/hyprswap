@@ -170,8 +170,11 @@ case $cmd in
       "")
         lock; put "$S/pending" "$to" || die "can't write $S/pending"; unlock
         splash out "$to"; sleep "${KIGAE_SPLASH_WAIT:-0.8}"
-        # Hyprland didn't take the exit: drop the request, or the next deliberate logout would become this switch
-        exit_hyprland || { rm -f "$S/pending"; die "couldn't make Hyprland exit (hyprctl failed); not switching"; } ;;
+        # hyprctl can report a failure while Hyprland does exit (the socket closes before the reply), so decide by
+        # whether it still answers: only then drop the request, or the next deliberate logout would become this switch
+        if ! exit_hyprland && hypr_alive; then
+          rm -f "$S/pending"; die "couldn't make Hyprland exit (hyprctl failed, Hyprland still runs); not switching"
+        fi ;;
     esac
     [ -z "$DRIFT" ] || exit 3 ;;
   plan)

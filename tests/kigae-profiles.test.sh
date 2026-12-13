@@ -191,7 +191,10 @@ check '[ $rc -eq 0 ] && [ "$(readlink "$HOME/.local/share/extra")" = "$T/khome/e
 "$inst/bin/kigae" switch home --now >/dev/null 2>&1
 printf '.local/share/kigae/switcher   config/foot\n' > "$T/desk/kigae.profile"
 "$inst/bin/kigae" check desk >/dev/null 2>&1; check '[ $? -ne 0 ]' "the installed kigae still refuses a path over its own files"
-check '[ "$(grep "^S=" "$inst/share/kigae/session/user-session.sh")" = "S=$inst/bin/kigae-session" ]' "make install points the login hook at PREFIX/bin"
+check '[ "$(grep "^S=" "$inst/share/kigae/session/user-session.sh")" = "S=\"$inst/bin/kigae-session\"" ]' "make install points the login hook at PREFIX/bin (quoted)"
+check '! make -s -C "$K" install PREFIX="$T/a|b" >/dev/null 2>&1 && ! make -s -C "$K" install PREFIX="$T/a&b" >/dev/null 2>&1' "make install refuses a PREFIX with | or &"
+fresh; inst=$T/with\ space; make -s -C "$K" install PREFIX="$inst" >/dev/null 2>&1
+check 'sh -n "$inst/share/kigae/session/user-session.sh" && [ "$(sh -c ". /dev/stdin; echo \"\$S\"" <<<"$(grep "^S=" "$inst/share/kigae/session/user-session.sh")")" = "$inst/bin/kigae-session" ]' "a PREFIX with a space gives a working S= line"
 # with no $KIGAE_HOME, fetched sources default to ~/.local/share/kigae/sources (not next to the installed share files)
 fresh; mkdir -p "$HOME/.local/share/kigae/sources/extra"
 printf '.local/share/extra   $KIGAE_HOME/extra\n' > "$T/desk/kigae.profile"; link_profile

@@ -74,6 +74,12 @@ exit_hyprland() {
   hyprctl dispatch 'hl.dsp.exit()' >/dev/null
 }
 
+hypr_alive() {  # Hyprland still answers after ~2 s (polled; false as soon as it stops answering)
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10; do hyprctl version >/dev/null 2>&1 || return 1; sleep 0.2; done
+  return 0
+}
+
 say() {  # say <message>: stderr, plus a notification when run from a key bind
   echo "kigae: $*" >&2
   [ -z "${KIGAE_NO_NOTIFY:-}" ] && command -v notify-send >/dev/null && notify-send -a kigae "kigae" "$*" 2>/dev/null || true
