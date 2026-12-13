@@ -1,3 +1,35 @@
-# The base profile: this repo, as install.sh links it. It owns no paths; switching here undoes the others.
+# yomichi as it was before tsukiyo: its Hyprland config, shells (menubar, Spotlight, lock screen) and the app
+# configs and themes yomichi's matugen recolours, linked over tsukiyo's (the base). Switching back to tsukiyo puts
+# tsukiyo's links back. Left shared on purpose: the login greeter (system-wide), Mission Control
+# (~/.config/quickshell/overview, the same link in both) and the menubar link (only yomichi starts it), the
+# wallpaper system (skwd-daemon, skwd-wall's config and wallfx are user services that outlive a Hyprland restart),
+# environment.d (read at login), ~/.local/bin and the Caelestia files tsukiyo keeps in ~/.config/caelestia.
 name=yomichi
+requires=qs mako awww-daemon hypridle matugen
 ready=^menubar$
+# Not a Wayland client, so it outlives Hyprland: it would recolour tsukiyo's apps with yomichi's palette
+stop=hypr/scripts/skwd-colors.py
+# the shells
+.config/quickshell/spotlight   $YOMICHI/shell/launcher
+.config/quickshell/lockscreen  $YOMICHI/shell/lockscreen
+# themes yomichi's matugen writes into
+.config/matugen                $YOMICHI/themes/matugen
+.config/Kvantum                $YOMICHI/themes/Kvantum
+.config/brave-theme            $YOMICHI/themes/brave-theme
+# app configs
+.config/btop                   $YOMICHI/config/btop
+.config/cava                   $YOMICHI/config/cava
+.config/fastfetch              $YOMICHI/config/fastfetch
+.config/fetch                  $YOMICHI/config/fetch
+.config/fish                   $YOMICHI/config/fish
+.config/ghostty                $YOMICHI/config/ghostty
+.config/gtk-3.0                $YOMICHI/config/gtk-3.0
+.config/gtk-4.0                $YOMICHI/config/gtk-4.0
+.config/kitty                  $YOMICHI/config/kitty
+.config/luciole                $YOMICHI/config/luciole
+.config/nvim                   $YOMICHI/config/nvim
+.config/qt6ct                  $YOMICHI/config/qt6ct
+.config/spicetify              $YOMICHI/config/spicetify
+.config/yazi                   $YOMICHI/config/yazi
+# Hyprland last (dots links it last anyway: Hyprland reloads on every change it sees there)
+.config/hypr                   $YOMICHI/config/hypr

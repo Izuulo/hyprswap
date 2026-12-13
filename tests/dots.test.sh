@@ -81,6 +81,30 @@ rm "$HOME/.config/foot"; mkdir "$HOME/.config/foot"
 dots switch yomichi --now >/dev/null 2>&1; rc=$?
 check '[ $rc -eq 3 ]' "a changed path makes the switch exit 3"
 
+# --- forget: drop a record whose paths something else relinked since; nothing on disk changes ---
+setup
+dots switch other --now >/dev/null 2>&1
+mkdir -p "$T/elsewhere"; ln -sfn "$T/elsewhere" "$HOME/.config/hypr"      # another installer relinks two paths
+rm "$HOME/.config/foot"; ln -s "$T/elsewhere" "$HOME/.config/foot"
+check '! dots forget other </dev/null >/dev/null 2>&1 && [ -f "$(S)/applied-other.tsv" ]' "forget without --yes and no terminal refuses"
+out=$(dots forget other --yes 2>&1); rc=$?
+check '[ $rc -eq 0 ] && [ ! -e "$(S)/applied-other.tsv" ]' "forget --yes drops the record"
+check '[ "$(dots status --name)" = yomichi ]' "after forget, back on the base by record"
+check '[ "$(readlink "$HOME/.config/hypr")" = "$T/elsewhere" ] && [ "$(readlink "$HOME/.config/fish")" = "$T/src/fish" ]' "forget leaves every path as it is"
+check 'ls "$(S)"/forgotten/*-applied-other.tsv >/dev/null 2>&1' "the old record is kept in forgotten/"
+check '[ -n "$(find "$(S)/stash" -path "*/.config/fish/config.fish" 2>/dev/null)" ]' "the stashed original stays in the stash"
+check 'grep -q "still Other Shell" <<<"$out"' "forget names paths still linked to the profile"
+check '! dots forget other --yes >/dev/null 2>&1' "forget without a record refuses"
+setup
+dots switch other --now >/dev/null 2>&1; echo "leave other" > "$(S)/txn"
+check '! dots forget other --yes >/dev/null 2>&1' "forget refuses during an unfinished switch"
+rm -f "$(S)/txn"
+
+# --- without ~/.config/dots/config, a yomichi profile that owns paths isn't taken as the base ---
+setup
+printf '%s\n' 'name=yomichi' '.config/foot   $DOTS_HOME/foot' > "$T/profiles/yomichi"
+check '[ "$(dots status --base 2>/dev/null)" = home ]' "no config + pathful yomichi: base is home"
+
 # --- check= lines gate the switch; stop= lines end the profile's apps; confirm clears the markers ---
 setup
 dots switch failcheck --now >/dev/null 2>&1; rc=$?
@@ -182,20 +206,15 @@ printf '%s\n' quit quit quit quit quit > "$T/script"
 DOTS_QUICK=5 "$Y/bin/yomichi-session" >/dev/null 2>&1; rc=$?
 check '[ "$(cat "$T/runs")" = 3 ] && [ $rc -ne 0 ]' "three quick exits give up with an error"
 
-# The caelestia profile's qs wrapper: `-c caelestia` goes to the private upstream build, everything else to the system qs
-W=$Y/external/caelestia/bin/qs
-mkdir -p "$T/up/bin"
-printf '#!/bin/sh\necho "upstream QML=$QML_IMPORT_PATH $*"\n' > "$T/up/bin/qs"; printf '#!/bin/sh\necho "system $*"\n' > "$T/sysqs"
-chmod +x "$T/up/bin/qs" "$T/sysqs"
-qsw() { QS_UPSTREAM=$T/up QS_SYSTEM=$T/sysqs QML_IMPORT_PATH= "$W" "$@"; }
-check '[ "$(qsw -c caelestia -n -d)" = "upstream QML=$T/up/lib/qt6/qml -c caelestia -n -d" ]' "qs -c caelestia goes to upstream with its QML dir"
-check '[ "$(qsw --config=caelestia list)" = "upstream QML=$T/up/lib/qt6/qml --config=caelestia list" ]' "qs --config=caelestia goes to upstream"
-check '[ "$(qsw -c spotlight ipc call x)" = "system -c spotlight ipc call x" ]' "other configs stay on the system qs"
-check '[ "$(qsw -p caelestia)" = "system -p caelestia" ]' "a path named caelestia is not the config"
-check '[ "$(QS_UPSTREAM=$T/none QS_SYSTEM=$T/sysqs "$W" -c caelestia)" = "system -c caelestia" ]' "no upstream build: falls back to the system qs"
-# the caelestia profile takes Caelestia's shell and our hooks from Izuulo/caelestia (external/caelestia)
-check 'grep -qE "^\.config/quickshell/caelestia +\\\$YOMICHI/external/caelestia/shell$" "$Y/config/dots/profiles/caelestia"' "caelestia profile links its shell from external/caelestia"
-check '! grep -q "config/dots/caelestia" "$Y/config/dots/profiles/caelestia"' "caelestia profile no longer uses config/dots/caelestia"
+# the real profiles: tsukiyo is the pathless base, yomichi's paths and sources are valid (sources in this repo)
+setup
+mkdir -p "$HOME/.config/dots"; printf 'base=tsukiyo\n' > "$HOME/.config/dots/config"
+RP=$Y/config/dots/profiles
+check '[ "$(DOTS_PROFILES=$RP dots status --base)" = tsukiyo ]' "the real profiles load with base=tsukiyo"
+check '[ -z "$(grep -vE "^(#|$|[a-z]+=)" "$RP/tsukiyo")" ]' "tsukiyo (the base) owns no paths"
+check 'DOTS_PROFILES=$RP DOTS_NO_CHECKS=1 dots check yomichi >/dev/null 2>&1' "the yomichi profile passes dots check (paths, sources, requires)"
+check '[ "$(DOTS_PROFILES=$RP dots plan yomichi --raw | grep -c "^link")" -eq "$(grep -cE "^\.config/" "$RP/yomichi")" ]' "a plan to yomichi links every path it lists"
+check '! grep -qE "^\.config/quickshell/(greeter|overview)|^\.config/(environment\.d|skwd|skwd-wall|dots)( |$)" "$RP/yomichi"' "yomichi leaves the shared paths alone (greeter, overview, wallpaper system, environment.d)"
 # dots install passes its arguments on
 printf '#!/bin/sh\necho "args: $*"\n' > "$T/profiles/other.install"; chmod +x "$T/profiles/other.install"
 check '[ "$(dots install other --rebuild-qs)" = "args: --rebuild-qs" ]' "dots install passes arguments to the install script"
