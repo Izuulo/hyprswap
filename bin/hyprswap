@@ -1,38 +1,42 @@
 #!/usr/bin/env bash
 # hyprswap: switch the whole desktop between profiles (your setup, caelestia, ...).
 #   hyprswap init [--base <name>]        first run: write ~/.config/hyprswap/config, take a manifest and a backup of
-#                                     every path the profiles can take over (your setup as it is now)
+#                                        every path the profiles can take over (your setup as it is now)
 #   hyprswap list [--names]              profiles with their roots, * = current (--names: just the names, base first)
 #   hyprswap ls                          short list: each profile with its shell in (), e.g. "tsukiyo (caelestia)"
 #   hyprswap add <file|folder> [--as <name>]  check a profile and link it into ~/.config/hyprswap/profiles/ (a folder:
-#                                     its hyprswap.profile, or the only hyprswap/*.profile; the name is the root's folder)
+#                                        its hyprswap.profile, or the only hyprswap/*.profile; the name is the root's
+#                                        folder)
 #   hyprswap remove <name>               drop that link (the profile's file stays), not while it is active
 #   hyprswap status [--name|--base]      current profile, what it has linked, and any unfinished switch
 #   hyprswap switch <profile>            "Switching to ..." overlay, then Hyprland restarts with that profile
-#                                     (needs the hyprswap-session loop, which the greeter starts; refused without it)
+#                                        (needs the hyprswap-session loop, which the greeter starts; refused without it)
 #   hyprswap switch <profile> --relogin  apply now and log out; log back in to land in it
 #   hyprswap switch <profile> --now      only relink the configs and reload Hyprland, no overlay, no restart
-#                                     (for repairs: the old profile's apps keep running, and may write into the
-#                                     new profile's folders, e.g. Caelestia's scheme into ~/.config/hypr/scheme)
+#                                        (for repairs: the old profile's apps keep running, and may write into the
+#                                        new profile's folders, e.g. Caelestia's scheme into ~/.config/hypr/scheme)
 #   hyprswap switch <profile> --dry-run  say what the switch would do, change nothing (non-zero: it would be refused)
-#                                     From a terminal, a switch shows this plan and asks first; --yes skips that.
+#                                        From a terminal, a switch shows this plan and asks first; --yes skips that.
 #   hyprswap plan <profile> [--raw]      the same plan (--raw: one tab-separated line per step)
 #   hyprswap check <profile>             run the checks a switch runs first, change nothing
 #   hyprswap verify                      on your setup: list what differs from the latest manifest
 #   hyprswap restore-backup <file> [--yes]  last resort: put the paths in a backup back (shows them and asks first)
-#   hyprswap repair                      finish undoing a switch that was interrupted or failed half way (back to the base)
+#   hyprswap repair                      finish undoing a switch that was interrupted or failed half way (back to the
+#                                        base)
 #   hyprswap forget <profile> [--yes]    stop tracking a profile whose paths something else has relinked since
-#                                     (changes nothing on disk; the stash and the old record are kept)
+#                                        (changes nothing on disk; the stash and the old record are kept)
 #   hyprswap confirm                     the new profile came up: stop treating the switch as tentative
-#   hyprswap secrets [--fix]             who serves saved logins (only with secrets=<owner> in the config); --fix: back to ksecretd
-#   hyprswap install <profile> [args]    fetch what a profile needs (runs its install= script from its root, with [args];
-#                                     caelestia: --rebuild-qs rebuilds its private Quickshell)
+#   hyprswap secrets [--fix]             who serves saved logins (only with secrets=<owner> in the config); --fix:
+#                                        back to ksecretd
+#   hyprswap install <profile> [args]    fetch what a profile needs (runs its install= script from its root, with
+#                                        [args]; caelestia: --rebuild-qs rebuilds its private Quickshell)
 #   hyprswap which <profile>             the profile's file and its root, tab-separated ("/dev/null<tab>-" for a base
-#                                     with no file)
+#                                        with no file)
 #   hyprswap splash in|out [<profile>]   the overlay ("in" shows only right after a switch)
 #   hyprswap apply-pending               used by hyprswap-session between two Hyprland runs
 #   hyprswap migrate                     move kigae's state and config (hyprswap's old name; links stay at the old
-#                                     paths) to hyprswap's, once; every command does this first, and stops if it can't
+#                                        paths) to hyprswap's, once; every command does this first, and stops if it
+#                                        can't
 #
 # A profile is a file in ~/.config/hyprswap/profiles/ (usually a link to hyprswap.profile in its desktop's repo): key=value
 # lines (name, requires, ready, check, stop, root, install; any other key is an error) and "<path under $HOME>

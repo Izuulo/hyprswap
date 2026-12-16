@@ -84,8 +84,8 @@ A profile is a file in `~/.config/hyprswap/profiles/`, usually a link to the `hy
 desktop's repo (or `hyprswap/<name>.profile` when one repo holds several desktops). hyprswap finds profiles only there.
 
 ```sh
-hyprswap add <file|folder> [--as <name>]   # check the profile, then link it in. A folder: its hyprswap.profile, or the
-                                        # only hyprswap/*.profile.
+hyprswap add <file|folder> [--as <name>]   # check the profile, then link it in. A folder: its hyprswap.profile,
+                                           # or the only hyprswap/*.profile.
 hyprswap remove <name>                     # drop the link (the profile's file stays); refused while it is active
 hyprswap list [--names]                    # profiles with their roots, * = current (--names: just the names)
 hyprswap ls                                # short list, each with its shell: * noctalia (noctalia)
@@ -199,9 +199,9 @@ and recovery always lands on the base.
 Every test sandboxes itself with bubblewrap, so nothing a test does can reach your live home, desktop or login.
 
 ```sh
-make test                        # every tests/*.test.sh, each in its own sandbox
-tests/hyprswap-safe.sh              # all of that, plus checks against your real profiles (read-only, see below)
-tests/hyprswap-safe.sh --nested     # also starts each profile's whole Hyprland as a nested window
+make test                       # every tests/*.test.sh, each in its own sandbox
+tests/hyprswap-safe.sh          # all of that, plus checks against your real profiles (read-only, see below)
+tests/hyprswap-safe.sh --nested # also starts each profile's whole Hyprland as a nested window
 ```
 
 - **The suites** (`tests/*.test.sh`) source `tests/lib/sandbox.sh`: the real home is hidden behind an empty tmpfs
