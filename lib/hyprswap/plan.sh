@@ -1,4 +1,4 @@
-# kigae modules, plan: the only place that decides the steps of a switch, and how they are shown
+# hyprswap modules, plan: the only place that decides the steps of a switch, and how they are shown
 
 # --- the plan: the only place that decides the steps of a switch ------------------------------------------------
 # A plan is tab-separated lines:
@@ -9,7 +9,7 @@
 #                                                   headings and notes, for people
 # The planners read the disk as it will be after the lines before them (VIEW), so the dry run of a switch from one
 # profile to another also gets the second half right. activate/deactivate carry out nothing but these lines and,
-# with KIGAE_TRACE=<file>, log each one they carried out in the same format (the tests compare the two).
+# with HYPRSWAP_TRACE=<file>, log each one they carried out in the same format (the tests compare the two).
 disk_st() {  # disk_st <abs>: absent | dir | file | link<TAB><target>
   if [ -L "$1" ]; then printf 'link\t%s\n' "$(readlink -- "$1")"
   elif [ -d "$1" ]; then echo dir
@@ -46,8 +46,8 @@ way_ok() {  # way_ok <rel>: no folder on the way to ~/<rel> is (or will be) a sy
 view_empty() {  # view_empty <rel>: the folder will be empty (leftover temp links next to restored paths don't count)
   local d=$1 e k
   while IFS= read -r e; do
-    if [ -L "$H/$d/$e" ] && [[ $e == *.kigae-tmp.?????? || $e == *.dots-tmp.?????? || $e == *.dots-new ]]; then
-      k=${e%.kigae-tmp.*}; k=${k%.dots-*}
+    if [ -L "$H/$d/$e" ] && [[ $e == *.hyprswap-tmp.?????? || $e == *.dots-tmp.?????? || $e == *.dots-new ]]; then
+      k=${e%.hyprswap-tmp.*}; k=${k%.dots-*}
       [ -n "${CLEANED[$d/$k]+x}" ] && continue
     fi
     [ "$(vst "$d/$e")" = absent ] || return 1
@@ -185,7 +185,7 @@ show_plan() {  # show_plan <profile> <raw> [checked]: print the plan; 1 when the
   local to=$1 raw=$2 err pl rc=0
   if [ "$to" = "$(current)" ] && ! unfinished; then pl=$(printf 'same\t%s' "$to")
   elif [ "${3:-}" != checked ] && ! err=$(DRY=1 preflight "$to" 2>&1); then
-    pl=$(printf 'refuse\t%s' "$(tail -1 <<<"$err" | sed 's/^kigae: //')"); rc=1
+    pl=$(printf 'refuse\t%s' "$(tail -1 <<<"$err" | sed 's/^hyprswap: //')"); rc=1
   else
     pl=$(plan_switch "$to") || rc=1
     grep -q $'\tfail$' <<<"$pl" && rc=1

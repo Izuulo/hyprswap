@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Hyprland (hyprswap)
+Comment=Hyprland in hyprswap's session loop: hyprswap switch changes desktops without logging out
+Exec=hyprswap-session
+Type=Application
+DesktopNames=Hyprland

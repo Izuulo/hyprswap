@@ -1,6 +1,0 @@
-[Desktop Entry]
-Name=Hyprland (kigae)
-Comment=Hyprland in kigae's session loop: kigae switch changes desktops without logging out
-Exec=kigae-session
-Type=Application
-DesktopNames=Hyprland

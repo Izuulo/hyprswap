@@ -1,4 +1,4 @@
-# kigae modules, txn: the state, the lock, faults, and carrying out the plan (activate, deactivate, recover, apply)
+# hyprswap modules, txn: the state, the lock, faults, and carrying out the plan (activate, deactivate, recover, apply)
 
 # --- state ------------------------------------------------------------------------------------------------------
 
@@ -6,10 +6,10 @@ applied() { local f; for f in "$S"/applied-*.tsv; do [ -e "$f" ] || continue; f=
 current() { local a; a=$(applied | head -1); echo "${a:-$BASE}"; }   # the profile whose record exists, else the base
 unfinished() { [ -e "$S/txn" ] || [ "$(applied | wc -l)" -gt 1 ]; }
 
-lock() {  # one kigae run at a time changes anything (a double key press, the overlay's watchdog, the session loop)
+lock() {  # one hyprswap run at a time changes anything (a double key press, the overlay's watchdog, the session loop)
   [ -z "$LOCKED" ] || return 0
   mkdir -p "$S" && exec 9>>"$S/lock" || die "can't open $S/lock"
-  flock -w "${KIGAE_LOCK_WAIT:-60}" 9 || die "another kigae run is still busy (waited ${KIGAE_LOCK_WAIT:-60} s)"
+  flock -w "${HYPRSWAP_LOCK_WAIT:-60}" 9 || die "another hyprswap run is still busy (waited ${HYPRSWAP_LOCK_WAIT:-60} s)"
   LOCKED=1
   # put()'s temp files that a kill mid-write left behind (harmless, as only txn and pending themselves count; holding
   # the lock, no put of them is running now)
@@ -23,11 +23,11 @@ on_signal() {  # SIGINT/TERM/HUP while switching: put everything back before goi
   exit 143
 }
 
-fault() {  # a numbered step where tests inject trouble: KIGAE_FAULT=fail@N | kill@N | term@N | slow
-  [ -n "${KIGAE_FAULT:-}" ] || return 0
+fault() {  # a numbered step where tests inject trouble: HYPRSWAP_FAULT=fail@N | kill@N | term@N | slow
+  [ -n "${HYPRSWAP_FAULT:-}" ] || return 0
   FAULT_N=$((FAULT_N + 1))
-  case ,$KIGAE_FAULT, in *,slow,*) sleep 0.05 ;; esac
-  case ,$KIGAE_FAULT, in
+  case ,$HYPRSWAP_FAULT, in *,slow,*) sleep 0.05 ;; esac
+  case ,$HYPRSWAP_FAULT, in
     *,fail@$FAULT_N,*) warn "injected failure at step $FAULT_N"; return 1 ;;
     *,kill@$FAULT_N,*) kill -KILL $$ ;;
     *,term@$FAULT_N,*) kill -TERM $$ ;;
@@ -39,12 +39,12 @@ fault() {  # a numbered step where tests inject trouble: KIGAE_FAULT=fail@N | ki
 relink() {  # relink <target> <path>: point <path> at <target> in one rename (never a moment without it)
   local t
   if [ -e "$2" ] && [ ! -L "$2" ]; then warn "$2 is a real file or folder; not replacing it"; return 1; fi
-  t=$(mktemp -u "$2.kigae-tmp.XXXXXX")
+  t=$(mktemp -u "$2.hyprswap-tmp.XXXXXX")
   ln -sT -- "$1" "$t" || return 1
   mv -fT -- "$t" "$2" || { rm -f -- "$t"; return 1; }
 }
 clean_tmp() {  # clean_tmp <abs>: remove temporary links a killed run left next to <abs> (only links, never data)
-  local t; for t in "$1".kigae-tmp.?????? "$1".dots-tmp.?????? "$1".dots-new; do [ -L "$t" ] && rm -f -- "$t"; done; return 0
+  local t; for t in "$1".hyprswap-tmp.?????? "$1".dots-tmp.?????? "$1".dots-new; do [ -L "$t" ] && rm -f -- "$t"; done; return 0
 }
 wal() {  # wal <record> <dest> <kind> <orig> <src>: append a step, on disk before the step is made
   printf '%s\t%s\t%s\t%s\n' "$2" "$3" "$4" "$5" >> "$1" || return 1
@@ -122,7 +122,7 @@ restore_entry() {  # restore_entry <dest> <kind> <orig> <src>: 0 restored (or no
       stash)
         exists "$orig" || { OUTCOME=fail; warn "$abs: its original ($orig) is gone from the stash; leaving the link"; return 1; }
         OUTCOME=unstash
-        aside=$(mktemp -u "$abs.kigae-tmp.XXXXXX")
+        aside=$(mktemp -u "$abs.hyprswap-tmp.XXXXXX")
         mv -T -- "$abs" "$aside" || return 1
         fault || return 1
         mv -T -- "$orig" "$abs" || { mv -T -- "$aside" "$abs"; return 1; }
@@ -166,14 +166,14 @@ deactivate() {  # deactivate <profile>: carry out plan_leave's lines. 0 done, 1 
   done <<<"$pl"
   if [ ${#left[@]} -gt 0 ]; then
     t=$(mktemp "$rec.XXXXXX") && printf '%s\n' "${left[@]}" | tac > "$t" && mv -f -- "$t" "$rec"
-    warn "couldn't restore ${#left[@]} path(s) of $p; they stay recorded in $rec. Fix the cause, then run: kigae repair"
+    warn "couldn't restore ${#left[@]} path(s) of $p; they stay recorded in $rec. Fix the cause, then run: hyprswap repair"
     return 1
   fi
   rm -f -- "$rec"
   prune_stash
 }
 
-prune_stash() {  # prune_stash [<orig>]: remove the empty folders kigae made in the stash (the ones on the way to
+prune_stash() {  # prune_stash [<orig>]: remove the empty folders hyprswap made in the stash (the ones on the way to
   # <orig>, and empty stash folders of past switches). Never a folder inside a stashed original: empty folders are data.
   local d
   if [ -n "${1:-}" ]; then
@@ -194,13 +194,13 @@ recover() {  # (locked) undo whatever an interrupted or failed run left: back to
   log "recovered: back on $BASE"
 }
 
-ancestors() {  # this process and its parents: stop= patterns never end the kigae run itself or what started it
+ancestors() {  # this process and its parents: stop= patterns never end the hyprswap run itself or what started it
   local p=$$
   while [ -n "$p" ] && [ "$p" -gt 1 ]; do echo "$p"; p=$(awk '/^PPid:/ { print $2 }' "/proc/$p/status" 2>/dev/null); done
 }
 stop_apps() {  # stop_apps <profile>: end the background apps only that profile starts (stop=<pgrep -f pattern>)
   local f pats pat pid me
-  [ -n "${KIGAE_NO_STOP:-}" ] && return 0
+  [ -n "${HYPRSWAP_NO_STOP:-}" ] && return 0
   pname_ok "$1" && f=$PROFILES/$1 && [ -f "$f" ] || return 0
   pats=$(sed -n 's/^stop=//p' "$f"); [ -n "$pats" ] || return 0
   me=" $(ancestors | tr '\n' ' ') "
@@ -215,14 +215,14 @@ stop_apps() {  # stop_apps <profile>: end the background apps only that profile 
 apply() {  # apply <profile> [checked]: from the current profile to <profile>, via the base
   local to=$1 from
   lock
-  recover || die "an earlier switch couldn't be undone completely (see above); fix that, then run: kigae repair"
+  recover || die "an earlier switch couldn't be undone completely (see above); fix that, then run: hyprswap repair"
   from=$(current)
   [ "$to" = "$from" ] && return 0
   [ "${2:-}" = checked ] || preflight "$to"
   if [ "$from" != "$BASE" ]; then
     put "$S/txn" "leave $from" || die "can't write $S/txn"
     sync -- "$S/txn" "$S" 2>/dev/null || true   # on disk before any record: after a power cut, recovery sees it
-    deactivate "$from" || die "couldn't fully leave $from (see above). Fix the cause, then run: kigae repair"
+    deactivate "$from" || die "couldn't fully leave $from (see above). Fix the cause, then run: hyprswap repair"
     stop_apps "$from"
   fi
   if [ "$to" != "$BASE" ]; then
@@ -233,7 +233,7 @@ apply() {  # apply <profile> [checked]: from the current profile to <profile>, v
     sync -- "$S/txn" "$S" 2>/dev/null || true
     if ! activate "$to"; then
       warn "switching to $to failed; putting everything back"
-      recover || die "couldn't put everything back (see above); fix the cause, then run: kigae repair"
+      recover || die "couldn't put everything back (see above); fix the cause, then run: hyprswap repair"
       die "not switched to $to; you are on $BASE"
     fi
   fi

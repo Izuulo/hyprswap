@@ -1,14 +1,14 @@
-// "Switching to …" overlay for `kigae switch` (bin/kigae). Run by kigae, not by hand:
-//   KIGAE_MODE=out  fades in over every screen and stays until Hyprland exits
-//   KIGAE_MODE=in   starts covered, waits until a layer whose namespace matches KIGAE_READY exists
-//                  (the new shell's bar), then runs `kigae confirm`, fades out and quits. This is the switch's
-//                  watchdog: if nothing matches within KIGAE_READY_TIMEOUT ms (20 s) and KIGAE_PROFILE isn't
-//                  KIGAE_BASE, it says so and goes back to the base profile after 10 s (Esc stays)
-// KIGAE_TITLE = the profile's display name. Looks: the windows fly off (kigae fly_away), the live
+// "Switching to …" overlay for `hyprswap switch` (bin/hyprswap). Run by hyprswap, not by hand:
+//   HYPRSWAP_MODE=out  fades in over every screen and stays until Hyprland exits
+//   HYPRSWAP_MODE=in   starts covered, waits until a layer whose namespace matches HYPRSWAP_READY exists
+//                  (the new shell's bar), then runs `hyprswap confirm`, fades out and quits. This is the switch's
+//                  watchdog: if nothing matches within HYPRSWAP_READY_TIMEOUT ms (20 s) and HYPRSWAP_PROFILE isn't
+//                  HYPRSWAP_BASE, it says so and goes back to the base profile after 10 s (Esc stays)
+// HYPRSWAP_TITLE = the profile's display name. Looks: the windows fly off (hyprswap fly_away), the live
 // wallpaper shows under kitty's tint, "Switching to <name>" bottom left in Spotlight's font.
-// Preview: KIGAE_MODE=out KIGAE_TITLE=Test KIGAE_PREVIEW_MS=3000 qs -p share/kigae/switcher/shell.qml
-//   failure screen: KIGAE_MODE=in KIGAE_TITLE=Test KIGAE_PROFILE=test KIGAE_READY=nomatch KIGAE_READY_TIMEOUT=1000
-//                   KIGAE_PREVIEW_MS=8000 qs -p share/kigae/switcher/shell.qml   (a preview never switches)
+// Preview: HYPRSWAP_MODE=out HYPRSWAP_TITLE=Test HYPRSWAP_PREVIEW_MS=3000 qs -p share/hyprswap/switcher/shell.qml
+//   failure screen: HYPRSWAP_MODE=in HYPRSWAP_TITLE=Test HYPRSWAP_PROFILE=test HYPRSWAP_READY=nomatch HYPRSWAP_READY_TIMEOUT=1000
+//                   HYPRSWAP_PREVIEW_MS=8000 qs -p share/hyprswap/switcher/shell.qml   (a preview never switches)
 import QtQuick
 import Quickshell
 import Quickshell.Io
@@ -17,20 +17,20 @@ import Quickshell.Wayland
 ShellRoot {
     id: root
 
-    readonly property string mode: Quickshell.env("KIGAE_MODE") ?? "out"
-    readonly property string target: Quickshell.env("KIGAE_TITLE") ?? ""
-    readonly property string ready: Quickshell.env("KIGAE_READY") ?? ""
-    readonly property int previewMs: parseInt(Quickshell.env("KIGAE_PREVIEW_MS") ?? "0") || 0
-    readonly property string profile: Quickshell.env("KIGAE_PROFILE") ?? ""
-    readonly property string base: Quickshell.env("KIGAE_BASE") ?? "home"
-    readonly property string baseTitle: Quickshell.env("KIGAE_BASE_TITLE") ?? base
-    readonly property string kigae: Quickshell.env("KIGAE_BIN") ?? (Quickshell.env("HOME") + "/.local/bin/kigae")
-    readonly property int readyTimeout: parseInt(Quickshell.env("KIGAE_READY_TIMEOUT") ?? "0") || 20000
+    readonly property string mode: Quickshell.env("HYPRSWAP_MODE") ?? "out"
+    readonly property string target: Quickshell.env("HYPRSWAP_TITLE") ?? ""
+    readonly property string ready: Quickshell.env("HYPRSWAP_READY") ?? ""
+    readonly property int previewMs: parseInt(Quickshell.env("HYPRSWAP_PREVIEW_MS") ?? "0") || 0
+    readonly property string profile: Quickshell.env("HYPRSWAP_PROFILE") ?? ""
+    readonly property string base: Quickshell.env("HYPRSWAP_BASE") ?? "home"
+    readonly property string baseTitle: Quickshell.env("HYPRSWAP_BASE_TITLE") ?? base
+    readonly property string hyprswap: Quickshell.env("HYPRSWAP_BIN") ?? (Quickshell.env("HOME") + "/.local/bin/hyprswap")
+    readonly property int readyTimeout: parseInt(Quickshell.env("HYPRSWAP_READY_TIMEOUT") ?? "0") || 20000
     property bool failed: false      // the new profile's shell never showed up
     property int countdown: 10
     readonly property string home: Quickshell.env("HOME")
 
-    // Hyprland fades the layer in and out, blur included (layer rule "kigae-switch", animation fade), so the
+    // Hyprland fades the layer in and out, blur included (layer rule "hyprswap-switch", animation fade), so the
     // overlay is drawn at full strength and leaving just quits.
     property bool leaving: false
 
@@ -66,7 +66,7 @@ ShellRoot {
     }
     Timer { running: root.previewMs > 0; interval: root.previewMs; onTriggered: root.leave() }
 
-    function confirm() { if (previewMs === 0) Quickshell.execDetached([kigae, "confirm"]) }
+    function confirm() { if (previewMs === 0) Quickshell.execDetached([hyprswap, "confirm"]) }
     function fail() {
         if (profile === "" || profile === base) { confirm(); leave(); return }   // nothing to go back to
         failed = true
@@ -79,7 +79,7 @@ ShellRoot {
         onTriggered: {
             if (--root.countdown > 0) return
             stop()
-            if (root.previewMs === 0) Quickshell.execDetached([root.kigae, "switch", root.base])
+            if (root.previewMs === 0) Quickshell.execDetached([root.hyprswap, "switch", root.base])
             giveUp.start()   // the switch exits Hyprland; if it was refused (no session loop), uncover anyway
         }
     }
@@ -128,7 +128,7 @@ ShellRoot {
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore
             WlrLayershell.layer: WlrLayer.Overlay
-            WlrLayershell.namespace: "kigae-switch"
+            WlrLayershell.namespace: "hyprswap-switch"
             WlrLayershell.keyboardFocus: root.previewMs > 0 ? WlrKeyboardFocus.None : WlrKeyboardFocus.Exclusive   // swallow keys while switching (not in a preview)
             color: "transparent"
 
@@ -139,8 +139,8 @@ ShellRoot {
                     if (root.failed && event.key === Qt.Key_Escape) { root.stay(); event.accepted = true }
                 }
 
-                // kitty's tint over the live wallpaper (image or video): the windows have flown off (kigae fly_away),
-                // and Hyprland blurs this layer like a kitty window (layer rule "kigae-switch").
+                // kitty's tint over the live wallpaper (image or video): the windows have flown off (hyprswap fly_away),
+                // and Hyprland blurs this layer like a kitty window (layer rule "hyprswap-switch").
                 Rectangle { anchors.fill: parent; color: root.tint; opacity: root.tintOpacity }
 
                 Column {

@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Everything about `kigae switch` that can be tested without logging out, in one go. Every step runs sandboxed: the
+# Everything about `hyprswap switch` that can be tested without logging out, in one go. Every step runs sandboxed: the
 # suites (tests/*.test.sh) in throwaway homes inside bubblewrap (tests/lib/sandbox.sh), and everything that has to
-# read the real files (kigae secrets, each profile's `kigae check`, the nested tier) inside tests/lib/overlay.sh,
-# where the real home sits behind an overlay whose writes vanish. kigae itself only ever runs in that overlay here:
-# any kigae run creates its state folder and moves dots' old state on its first run. Extra checks for this machine
-# (a login screen's own test, say) come from safe_check=<command> lines in ~/.config/kigae/config; each runs as a
+# read the real files (hyprswap secrets, each profile's `hyprswap check`, the nested tier) inside tests/lib/overlay.sh,
+# where the real home sits behind an overlay whose writes vanish. hyprswap itself only ever runs in that overlay here:
+# any hyprswap run creates its state folder and moves kigae's old state on its first run. Extra checks for this machine
+# (a login screen's own test, say) come from safe_check=<command> lines in ~/.config/hyprswap/config; each runs as a
 # step, in the overlay too. A fingerprint of the live setup is taken before and compared after.
 # Run it before a real switch; it exits non-zero if any profile would be refused or any test fails.
-#   tests/kigae-safe.sh            headless only
-#   tests/kigae-safe.sh --nested   also start each profile in a nested Hyprland (a window on workspace 5, no focus:
-#                                 tests/kigae-nested.sh) and do a --now round trip inside it (bug 5's relink race)
+#   tests/hyprswap-safe.sh            headless only
+#   tests/hyprswap-safe.sh --nested   also start each profile in a nested Hyprland (a window on workspace 5, no focus:
+#                                 tests/hyprswap-nested.sh) and do a --now round trip inside it (bug 5's relink race)
 # The fingerprint covers this checkout and every profile root, so editing them (or another session committing in
 # them) while this runs gives a false "CHANGED"; run it again on a quiet tree.
 set -uo pipefail
@@ -17,26 +17,27 @@ K=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 . "$K/tests/lib/overlay.sh"
 rc=0
 step() { printf '\n== %s\n' "$1"; }
-cfg=${XDG_CONFIG_HOME:-$HOME/.config}/kigae/config
-names=$(overlay_kigae list --names) || { echo "kigae list failed (in the overlay)" >&2; exit 1; }
+cfg=${XDG_CONFIG_HOME:-$HOME/.config}/hyprswap/config
+[ -e "$cfg" ] || cfg=${XDG_CONFIG_HOME:-$HOME/.config}/kigae/config   # not moved from kigae (the old name) yet
+names=$(overlay_hyprswap list --names) || { echo "hyprswap list failed (in the overlay)" >&2; exit 1; }
 base=$(head -1 <<<"$names")
 
 # The live setup's fingerprint: every path a profile can take over (type, mode, link target, contents, and the same
 # for what a linked path resolves to), each profile root (its diff against HEAD, its untracked files' contents, and
 # the ignored files under the folders the profile links, which is what a running shell writes), the top of
-# ~/.config, kigae's config and state, dots' old state and config (which any kigae run outside the overlay would move
-# or copy), and this checkout. It only reads (git with GIT_OPTIONAL_LOCKS=0: no index refresh), and kigae runs in
+# ~/.config, hyprswap's config and state, kigae's old state and config (which any hyprswap run outside the overlay would move
+# or copy), and this checkout. It only reads (git with GIT_OPTIONAL_LOCKS=0: no index refresh), and hyprswap runs in
 # the overlay. It must be the same after all of this as before.
 fp_tree() {  # fp_tree <path>: the path itself, followed if it is a link (find -H), three levels down, with contents
   find -H "$1" -maxdepth 3 -printf '%p %y %m %l\n' 2>/dev/null | sort
   find -H "$1" -maxdepth 3 -type f -exec sha256sum {} + 2>/dev/null | sort
 }
 live_fp() {
-  local p f r d t S=${XDG_STATE_HOME:-$HOME/.local/state}/kigae
-  local OS=${XDG_STATE_HOME:-$HOME/.local/state}/yomichi/dots C=${XDG_CONFIG_HOME:-$HOME/.config}
+  local p f r d t S=${XDG_STATE_HOME:-$HOME/.local/state}/hyprswap
+  local OS=${XDG_STATE_HOME:-$HOME/.local/state}/kigae C=${XDG_CONFIG_HOME:-$HOME/.config}
   local -x GIT_OPTIONAL_LOCKS=0
   for p in $names; do
-    IFS=$'\t' read -r f r < <(overlay_kigae which "$p")
+    IFS=$'\t' read -r f r < <(overlay_hyprswap which "$p")
     [ -n "$f" ] || { echo "$p: no profile file"; continue; }
     [ "$f" = /dev/null ] && continue
     echo "== $p ($r)"
@@ -55,7 +56,7 @@ live_fp() {
     git -C "$r" ls-files -z -o --exclude-standard 2>/dev/null | (cd "$r" && xargs -0r sha256sum) | sort
   done
   find "$HOME/.config" -maxdepth 1 -printf '%P %y %l\n' | sort
-  for d in "$S" "$OS" "$C/kigae" "$C/dots"; do
+  for d in "$S" "$OS" "$C/hyprswap" "$C/kigae"; do
     echo "== $d"
     find "$d/" -path "$d/session.log" -prune -o -printf '%P %y %m %s %l\n' 2>/dev/null | sort
   done
@@ -70,21 +71,21 @@ for t in "$K"/tests/*.test.sh; do
   "$t" || rc=1
 done
 
-# Saved logins: kigae runs in the overlay, where the session bus is hidden, so the owner is asked here (a read-only
+# Saved logins: hyprswap runs in the overlay, where the session bus is hidden, so the owner is asked here (a read-only
 # query with a timeout) and handed in; gnome-keyring next to KWallet is looked for here too (the overlay has its own
-# PID namespace, so kigae can't see it).
-step "saved logins (kigae secrets)"
+# PID namespace, so hyprswap can't see it).
+step "saved logins (hyprswap secrets)"
 owner=$(timeout 3 busctl --user status org.freedesktop.secrets 2>/dev/null | sed -n 's/^Comm=//p')
-KIGAE_SECRETS_OWNER=$owner overlay_kigae secrets || rc=1
+HYPRSWAP_SECRETS_OWNER=$owner overlay_hyprswap secrets || rc=1
 want=$(sed -n 's/^secrets=//p' "$cfg" 2>/dev/null | tail -1)
 if [ "$want" = ksecretd ] && pgrep -u "$(id -u)" -x gnome-keyring-d >/dev/null; then
-  echo "gnome-keyring is running next to KWallet (fix: kigae secrets --fix)"; rc=1
+  echo "gnome-keyring is running next to KWallet (fix: hyprswap secrets --fix)"; rc=1
 fi
 
 for p in $names; do
   [ "$p" = "$base" ] && continue
-  step "kigae check $p (Hyprland config + check= lines, headless, in the overlay)"
-  KIGAE_SECRETS_OWNER=$owner overlay_kigae check "$p" || rc=1   # the overlay has no session bus: the owner found above
+  step "hyprswap check $p (Hyprland config + check= lines, headless, in the overlay)"
+  HYPRSWAP_SECRETS_OWNER=$owner overlay_hyprswap check "$p" || rc=1   # the overlay has no session bus: the owner found above
 done
 
 while IFS= read -r c; do
@@ -95,24 +96,24 @@ done < <(sed -n 's/^safe_check=//p' "$cfg" 2>/dev/null)
 
 if [ "${1:-}" = --nested ]; then
   for p in $names; do
-    step "nested Hyprland: $p (tests/kigae-nested.sh)"
-    out=$("$K/tests/kigae-nested.sh" "$p" 2>&1) || rc=1
+    step "nested Hyprland: $p (tests/hyprswap-nested.sh)"
+    out=$("$K/tests/hyprswap-nested.sh" "$p" 2>&1) || rc=1
     grep -vE '^ +(run|skip|nested:) ' <<<"$out"
   done
   # Switching both ways inside a running Hyprland must keep the monitors and leave no stray files: the old
   # non-atomic, hypr-last deactivate let an auto-reload run a config without its hooks (bug 5). The overlay sets
-  # KIGAE_NO_EXIT, so kigae skips its own reload; the script reloads the nested instance itself, as --now would.
+  # HYPRSWAP_NO_EXIT, so hyprswap skips its own reload; the script reloads the nested instance itself, as --now would.
   for p in $names; do
     [ "$p" = "$base" ] && continue
-    step "nested Hyprland: kigae --now round trip $base -> $p -> $base keeps the monitors"
-    out=$("$K/tests/kigae-nested.sh" "$base" --exec "
-      export XDG_STATE_HOME=\$NESTED_HOME/.local/state KIGAE_NO_CHECKS=1 KIGAE_NO_STOP=1 KIGAE_NO_NOTIFY=1 KIGAE_NO_SPLASH=1 KIGAE_YES=1
+    step "nested Hyprland: hyprswap --now round trip $base -> $p -> $base keeps the monitors"
+    out=$("$K/tests/hyprswap-nested.sh" "$base" --exec "
+      export XDG_STATE_HOME=\$NESTED_HOME/.local/state HYPRSWAP_NO_CHECKS=1 HYPRSWAP_NO_STOP=1 HYPRSWAP_NO_NOTIFY=1 HYPRSWAP_NO_SPLASH=1 HYPRSWAP_YES=1
       h0=\$(readlink .config/hypr)
-      $K/bin/kigae switch $p --now && hyprctl reload >/dev/null && sleep 1.5
-      [ \"\$($K/bin/kigae status --name)\" = $p ] || { echo 'FAIL  not on $p after the switch'; exit 1; }
-      $K/bin/kigae switch $base --now && hyprctl reload >/dev/null && sleep 1.5
+      $K/bin/hyprswap switch $p --now && hyprctl reload >/dev/null && sleep 1.5
+      [ \"\$($K/bin/hyprswap status --name)\" = $p ] || { echo 'FAIL  not on $p after the switch'; exit 1; }
+      $K/bin/hyprswap switch $base --now && hyprctl reload >/dev/null && sleep 1.5
       [ \"\$(readlink .config/hypr)\" = \"\$h0\" ] || { echo 'FAIL  ~/.config/hypr not back on $base'; exit 1; }
-      [ -z \"\$(find .config .local -name '*.kigae-tmp.*' -o -name '*.dots-new' 2>/dev/null)\" ] || { echo 'FAIL  stray temp links'; exit 1; }
+      [ -z \"\$(find .config .local -name '*.hyprswap-tmp.*' -o -name '*.dots-new' 2>/dev/null)\" ] || { echo 'FAIL  stray temp links'; exit 1; }
       echo 'links back, no stray files'" 2>&1) || rc=1
     grep -vE '^ +(run|skip|nested:) ' <<<"$out"
     grep -qE '^ *FAIL ' <<<"$out" && rc=1
