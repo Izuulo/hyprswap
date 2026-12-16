@@ -1,9 +1,9 @@
-# kigae modules, backup: manifests and backups of your setup, verify, restore-backup, forget, init
+# hyprswap modules, backup: manifests and backups of your setup, verify, restore-backup, forget, init
 
 # --- your setup: manifests and backups --------------------------------------------------------------------------
 # A manifest lists every path the installed profiles can take over, plus the folders on the way to them, one line
 # per path (and per file inside a real folder): path, type, mode, link target, sha256, as snap() in
-# tests/kigae-safety.test.sh. A backup is a tar (xattrs kept, links stored as links) of some of those paths.
+# tests/hyprswap-safety.test.sh. A backup is a tar (xattrs kept, links stored as links) of some of those paths.
 all_dests() {  # every path any installed profile can take over (only valid ones)
   local f p dest src
   for f in "$PROFILES"/*; do
@@ -43,7 +43,7 @@ snapshot() {  # snapshot <label> <root>...: a manifest of every profile path + a
     keep+=("$d"); exists "$H/$d" && roots+=("$d")
   done
   ( umask 077
-    { echo "# kigae manifest: your setup as it was (kigae verify compares the home with it)"
+    { echo "# hyprswap manifest: your setup as it was (hyprswap verify compares the home with it)"
       printf '# label=%s base=%s date=%s\n' "$label" "$BASE" "$(date '+%F %T')"
       all_dests | sed 's/^/#root\t/'
       for d in "${keep[@]}"; do if exists "$H/$d"; then printf '#backup\t%s\tpresent\n' "$d"; else printf '#backup\t%s\tabsent\n' "$d"; fi; done
@@ -108,10 +108,10 @@ restore_backup() {  # restore_backup <file> <yes>
   [ -f "$m" ] || die "$m is missing: can't tell which paths the backup holds"
   mapfile -t lines < <(sed -n 's/^#backup\t//p' "$m")
   [ ${#lines[@]} -gt 0 ] || die "the backup holds no paths"
-  # Only the paths' shape and kigae's own folders: a root added since may cover a backed-up path, and this is the last
+  # Only the paths' shape and hyprswap's own folders: a root added since may cover a backed-up path, and this is the last
   # resort, so it must still work then (it shows every path and asks first).
-  for d in "${lines[@]}"; do [ -z "$(dest_problem "${d%%$'\t'*}" noroots)" ] || die "the manifest names '${d%%$'\t'*}', which kigae would never back up"; done
-  [ -z "$(applied)" ] && ! unfinished || die "you are on $(current), not $(title "$BASE"); switch back first (kigae switch $BASE), then restore"
+  for d in "${lines[@]}"; do [ -z "$(dest_problem "${d%%$'\t'*}" noroots)" ] || die "the manifest names '${d%%$'\t'*}', which hyprswap would never back up"; done
+  [ -z "$(applied)" ] && ! unfinished || die "you are on $(current), not $(title "$BASE"); switch back first (hyprswap switch $BASE), then restore"
   echo "This puts these paths back as they are in $(tl "$file"):"
   for d in "${lines[@]}"; do
     st=${d#*$'\t'}; d=${d%%$'\t'*}
@@ -119,12 +119,12 @@ restore_backup() {  # restore_backup <file> <yes>
     if [ "$st" = present ]; then echo "  ~/$d: the backup's copy; $now"
     elif exists "$H/$d"; then echo "  ~/$d: wasn't there at the time; $now"; fi
   done
-  if [ -z "$yes" ]; then                       # only an explicit --yes: KIGAE_YES is for switches from key binds
+  if [ -z "$yes" ]; then                       # only an explicit --yes: HYPRSWAP_YES is for switches from key binds
     [ -t 0 ] || die "not restoring without a terminal to ask at; add --yes to do it anyway"
     ask "Restore?" || { echo "nothing restored"; exit 1; }
   fi
   lock
-  recover || die "an earlier switch couldn't be undone (kigae repair)"
+  recover || die "an earlier switch couldn't be undone (hyprswap repair)"
   [ -z "$(applied)" ] || die "you are on $(current) now; switch back first"
   mkdir -p "$S/stash" && aside=$(mktemp -d "$S/stash/$(date +%Y%m%d-%H%M%S)-restore.XXXXXX") || die "can't create a stash folder"
   for d in "${lines[@]}"; do
@@ -158,8 +158,8 @@ forget() {  # forget <profile> <yes>: stop tracking a profile whose paths someth
   local p=$1 yes=$2 rec dest kind orig src cur n=0 still=0
   pname_ok "$p" || die "'$p' is not a profile name"
   rec=$S/applied-$p.tsv
-  [ -f "$rec" ] || die "there is no record for '$p' (kigae status)"
-  echo "kigae stops tracking $(title "$p"); nothing on disk changes:"
+  [ -f "$rec" ] || die "there is no record for '$p' (hyprswap status)"
+  echo "hyprswap stops tracking $(title "$p"); nothing on disk changes:"
   while IFS=$'\t' read -r dest kind orig src; do
     [ -n "$dest" ] && [ "$kind" != mkdir ] || continue
     n=$((n + 1)); cur=$(disk_st "$H/$dest")
@@ -173,8 +173,8 @@ forget() {  # forget <profile> <yes>: stop tracking a profile whose paths someth
     ask "Forget the record of $(title "$p")?" || { echo "nothing changed"; exit 1; }
   fi
   lock
-  [ ! -e "$S/txn" ] || die "a switch is unfinished; run kigae repair first"
-  [ -f "$rec" ] || die "the record for '$p' is gone (another kigae run?)"
+  [ ! -e "$S/txn" ] || die "a switch is unfinished; run hyprswap repair first"
+  [ -f "$rec" ] || die "the record for '$p' is gone (another hyprswap run?)"
   mkdir -p "$S/forgotten" && mv -- "$rec" "$S/forgotten/$(date +%Y%m%d-%H%M%S)-applied-$p.tsv" || die "couldn't move $rec"
   rm -f -- "$S/just-switched" "$S/switched-at"
   log "forgot the record of $p ($n paths; kept as they were)"
@@ -184,21 +184,21 @@ forget() {  # forget <profile> <yes>: stop tracking a profile whose paths someth
 init() {  # init [--base <name>]
   local b="" st c ds=()
   while [ $# -gt 0 ]; do
-    case $1 in --base) [ $# -ge 2 ] || die "usage: kigae init [--base <name>]"; b=$2; shift 2 ;; *) die "unknown option $1" ;; esac
+    case $1 in --base) [ $# -ge 2 ] || die "usage: hyprswap init [--base <name>]"; b=$2; shift 2 ;; *) die "unknown option $1" ;; esac
   done
-  for c in tar sha256sum flock find; do command -v "$c" >/dev/null || die "kigae needs $c"; done
-  for c in "${KIGAE_OWN[@]}"; do
+  for c in tar sha256sum flock find; do command -v "$c" >/dev/null || die "hyprswap needs $c"; done
+  for c in "${HYPRSWAP_OWN[@]}"; do
     overlaps "$(realpath -m -- "$CONFD")" "$(realpath -m -- "$c")" && die "$CONFD leads into $c; not writing the config there"
   done
   lock
-  recover || die "an earlier switch couldn't be undone (kigae repair)"
-  [ -z "$(applied)" ] || die "you are on $(current): kigae init records your own setup, so switch back first (kigae switch $BASE)"
+  recover || die "an earlier switch couldn't be undone (hyprswap repair)"
+  [ -z "$(applied)" ] || die "you are on $(current): hyprswap init records your own setup, so switch back first (hyprswap switch $BASE)"
   if [ -n "$b" ] || [ ! -f "$CONFD/config" ]; then
     b=${b:-$BASE}
     pname_ok "$b" || die "'$b' is not a profile name"
     if [ -f "$PROFILES/$b" ] && [ -n "$(entries "$PROFILES/$b")" ]; then die "$b owns paths, so it can't be the base (your own setup)"; fi
     mkdir -p "$CONFD" || die "can't create $CONFD"
-    put "$CONFD/config" "$(printf '# kigae settings (written by kigae init)\n# base: the name of your own setup, what switching back and recovery return to\nbase=%s' "$b")" \
+    put "$CONFD/config" "$(printf '# hyprswap settings (written by hyprswap init)\n# base: the name of your own setup, what switching back and recovery return to\nbase=%s' "$b")" \
       || die "can't write $CONFD/config"
     BASE=$b
     echo "config: $(tl "$CONFD/config") (base=$b)"
@@ -208,5 +208,5 @@ init() {  # init [--base <name>]
   st=$(snapshot init "${ds[@]}") || die "the first backup failed"
   echo "manifest: $(tl "$st.manifest") ($(grep -vc '^#' "$st.manifest") lines)"
   echo "backup:   $(tl "$st.tar") ($(du -k -- "$st.tar" | cut -f1) KB)"
-  echo "your setup ($(title "$BASE")) is recorded; kigae verify compares the home with it"
+  echo "your setup ($(title "$BASE")) is recorded; hyprswap verify compares the home with it"
 }

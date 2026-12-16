@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# The login session: the greeter runs this (through user-session.sh) instead of start-hyprland. It runs Hyprland
+# in a loop so `hyprswap switch <profile>` can restart Hyprland with another profile without logging out.
+#   before every start                            -> undo a switch that was interrupted half way (hyprswap repair).
+#   Hyprland exits with a switch pending          -> apply it, start again.
+#   it exits soon after a switch (crash or not)   -> back to the base (your setup), start again.
+#   it exits within $HYPRSWAP_QUICK s, 3 times in a row -> give up (back to the login screen), never loop forever.
+#   otherwise (you logged out)                     -> done.
+# hyprswap was called kigae: KIGAE_* variables still count, each when its HYPRSWAP_* one isn't set (one release)
+for v in $(compgen -e); do case $v in KIGAE_*) n=HYPRSWAP_${v#KIGAE_}; [ -n "${!n+x}" ] || export "$n=${!v}" ;; esac; done
+unset v n
+export HYPRSWAP_SESSION=1
+D=$(dirname "$(readlink -f "$0")")/hyprswap
+# Every hyprswap call gets a time limit, so Hyprland always starts: TERM after $HYPRSWAP_STEP_TIMEOUT s (hyprswap then puts a
+# half-done switch back), KILL $HYPRSWAP_STEP_KILL s later (the next run's recovery finishes it).
+k() { timeout -k "${HYPRSWAP_STEP_KILL:-30}" "${HYPRSWAP_STEP_TIMEOUT:-900}" "$D" "$@"; }
+ST=${XDG_STATE_HOME:-$HOME/.local/state}
+S=$ST/hyprswap
+OLD_S=$ST/kigae   # kigae's state (hyprswap's old name)
+# kigae's state moves to $S before the loop writes anything there (hyprswap refuses to move it onto an existing folder).
+# When it can't move (hyprswap says why, in the log), the loop's own files go next to it, so it still can later; every
+# hyprswap command then stops with that reason, and Hyprland still starts as it is.
+loop_dir() { if [ -d "$OLD_S" ] && [ ! -L "$OLD_S" ] && [ ! -e "$S" ]; then echo "$OLD_S"; else echo "$S"; fi; }
+if [ -d "$OLD_S" ] && [ ! -L "$OLD_S" ] || [ -f "$S/migrating-from-kigae" ]; then   # (the log moves along with it)
+  echo "$(date '+%F %T') moving kigae's state to hyprswap's (hyprswap migrate; it waits for kigae's lock, up to ${HYPRSWAP_LOCK_WAIT:-60} s)" >> "$(loop_dir)/session.log"
+fi
+mig=$(k migrate 2>&1); mig_rc=$?
+R=$(loop_dir)
+LOG=$R/session.log
+mkdir -p "$R"
+echo $$ > "$R/session.pid"   # hyprswap looks for the loop here (apps started outside Hyprland lack HYPRSWAP_SESSION)
+log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
+[ "$mig_rc" -eq 0 ] && [ "$mig" = "hyprswap: nothing to migrate" ] || log "migrate (exit $mig_rc): $mig"
+profile() { k status --name; }
+base() { k status --base; }   # ~/.config/hyprswap/config's base=
+
+k apply-pending 2>>"$LOG" || log "pending switch: hyprswap exited $?"
+quick=0
+while :; do
+  log "start $(profile)"
+  t0=$(date +%s)
+  start-hyprland; rc=$?
+  ran=$(( $(date +%s) - t0 ))
+  log "hyprland exited ($rc) after ${ran}s"
+  # A `hyprswap switch --now` killed half way (logout, crash) is undone before anything else; no-op otherwise.
+  k repair --quiet >/dev/null 2>>"$LOG" || log "repair: hyprswap exited $?, now on $(profile)"
+  if [ -f "$S/pending" ]; then
+    quick=0
+    k apply-pending 2>>"$LOG" || log "switch: hyprswap exited $?, now on $(profile)"
+    continue
+  fi
+  at=$(cat "$S/switched-at" 2>/dev/null || echo 0)   # cleared by `hyprswap confirm` once the new profile is up
+  if [ "$(profile)" != "$(base)" ] && { [ "$rc" -ne 0 ] || [ "$ran" -lt "${HYPRSWAP_QUICK:-5}" ]; } \
+     && [ $(( $(date +%s) - at )) -lt "${HYPRSWAP_CRASH_WINDOW:-20}" ]; then
+    k fallback 2>>"$LOG" || log "fallback: hyprswap exited $?, now on $(profile)"
+    continue
+  fi
+  if [ "$ran" -lt "${HYPRSWAP_QUICK:-5}" ]; then
+    quick=$(( quick + 1 ))
+    if [ "$quick" -ge 3 ]; then log "Hyprland died at once 3 times, giving up"; exit 1; fi
+    [ "$(profile)" != "$(base)" ] && { k fallback 2>>"$LOG" || log "fallback: hyprswap exited $?"; }
+    continue
+  fi
+  break
+done
