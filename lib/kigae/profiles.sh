@@ -15,6 +15,13 @@ title() {
   [ -z "$t" ] && [ "$1" = "$BASE" ] && [ ! -f "$PROFILES/$1" ] && t="Your setup"
   echo "${t:-$1}"
 }
+shell_of() {  # shell_of <profile>: its desktop shell, from shell=, else caelestia/noctalia named in ready= or requires=
+  local f=$PROFILES/$1 s=""
+  pname_ok "$1" && [ -f "$f" ] || return 0
+  s=$(key "$f" shell)
+  [ -n "$s" ] || s=$(printf '%s %s\n' "$(key "$f" ready)" "$(key "$f" requires)" | grep -oiE 'caelestia|noctalia' | head -1 | tr 'A-Z' 'a-z')
+  echo "$s"
+}
 
 load_config() {  # BASE and SECRETS_WANT from ~/.config/kigae/config (base=<name>, secrets=<owner>)
   local b="" sw=""
